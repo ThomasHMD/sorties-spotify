@@ -1,133 +1,135 @@
+**English** | [Français](README.fr.md)
+
 # Sorties Spotify
 
-**Une playlist Spotify qui se met à jour toute seule avec les nouveaux albums des artistes que j'écoute, et qui oublie ceux de plus de 6 mois.**
+**A new-releases Spotify playlist that updates itself with the new albums of the artists I listen to, and forgets the ones older than 6 months.** An albums-only "Release Radar": no EPs, singles, reissues, live albums or compilations.
 
-Chaque semaine, le script cherche les albums sortis depuis son dernier passage chez mes artistes, les ajoute en haut de ma playlist « Sorties (6 mois) », le plus récent en premier, et retire ceux sortis il y a plus de 6 mois. Résultat : j'ouvre la playlist et j'y trouve ce qui est sorti récemment, sans rien suivre à la main.
+Every week, the script looks for the albums my artists released since its last run, adds them to the top of my "Sorties (6 mois)" playlist (French for "Releases (6 months)"), newest first, and removes those released more than 6 months ago. The result: I open the playlist and find what came out recently, without tracking anything by hand.
 
-## Pourquoi
+## Why
 
-J'utilisais [Spotify Release List](https://github.com/jakubito/spotify-release-list) : on règle les filtres, on exporte les sorties dans une playlist, et il faut recommencer à chaque fois. Je voulais la même chose sans y penser, avec les mêmes filtres et une fenêtre qui glisse : un album entre dans la playlist à sa sortie et en sort six mois après.
+I used [Spotify Release List](https://github.com/jakubito/spotify-release-list): you set your filters, export the releases to a playlist, and have to do it all over again every time. I wanted the same thing without thinking about it, with the same filters and a sliding window: an album enters the playlist when it comes out and leaves it six months later.
 
-## Ce que ça fait
+## What it does
 
-Un passage, dans l'ordre :
+One run, in order:
 
-1. Rassemble mes artistes (voir plus bas).
-2. Pour chacun, lit sa discographie sur Deezer et garde les albums sortis depuis le dernier passage (moins 21 jours, car certaines sorties sont indexées en retard).
-3. Écarte ce qui n'est pas un vrai album (voir « Ce qui est filtré »).
-4. Retrouve chaque album retenu sur Spotify et ajoute ses titres au début de la playlist.
-5. Retire de la playlist les titres des albums sortis il y a plus de 183 jours.
+1. Gathers my artists (see below).
+2. For each one, reads their discography on Deezer and keeps the albums released since the last run (minus 21 days, because some releases are indexed late).
+3. Drops whatever is not a real album (see "What gets filtered out").
+4. Finds each kept album on Spotify and adds its tracks to the top of the playlist.
+5. Removes from the playlist the tracks of albums released more than 183 days ago.
 
-Ce que j'ajoute ou retire à la main est respecté : chaque album vu (ajouté, écarté ou déjà présent) est noté dans un petit fichier d'état, et un album que j'ai retiré à la main ne revient jamais. Sans l'option `--ecrire`, le script ne fait qu'un essai à blanc : il liste ce qu'il ajouterait et ce qu'il écarterait, sans rien écrire.
+What I add or remove by hand is respected: every album seen (added, dropped or already there) is recorded in a small state file, and an album I removed by hand never comes back. Without the `--ecrire` option ("write"), the script only does a dry run: it lists what it would add and what it would drop, without writing anything.
 
-## D'où viennent les artistes
+## Where the artists come from
 
-Quatre sources, réunies sans doublon :
+Four sources, merged without duplicates:
 
-- les artistes que je suis sur Spotify ;
-- les artistes des albums que j'ai enregistrés dans ma bibliothèque ;
-- les artistes dont j'ai aimé au moins 3 titres ;
-- mes 200 artistes les plus écoutés sur [stats.fm](https://stats.fm) (facultatif : il suffit d'indiquer un pseudo de profil public).
+- the artists I follow on Spotify;
+- the artists of the albums saved in my library;
+- the artists of whom I liked at least 3 tracks;
+- my 200 most-played artists on [stats.fm](https://stats.fm) (optional: just give the username of a public profile).
 
-## Ce qui est filtré
+## What gets filtered out
 
-Je ne veux que des albums de musique, pas le bruit autour :
+I only want music albums, not the noise around them:
 
-- les EP et les singles (moins de 7 titres) ;
-- les compilations et les artistes divers ;
-- les rééditions : remasters, anniversaires, éditions deluxe sorties longtemps après l'original, « best of », et les albums dont la moitié des titres date de plus de deux ans ;
-- les lives, les remixes et les versions instrumentales ;
-- les bandes originales de films, séries et jeux ;
-- la musique pour enfants (genre et label Deezer, mots du titre) ;
-- les doublons dans la fenêtre : si un album sort aussi en version deluxe à un jour d'écart, seule la version sans mention est gardée ;
-- une liste noire d'artistes que je ne veux jamais voir : soit une playlist dont tous les artistes sont exclus, soit un fichier `sorties-exclusions.txt`, un nom par ligne.
+- EPs and singles (fewer than 7 tracks);
+- compilations and various artists;
+- reissues: remasters, anniversary editions, deluxe editions released long after the original, "best of" albums, and albums where half of the tracks are more than two years old;
+- live albums, remixes and instrumental versions;
+- film, TV and video game soundtracks;
+- children's music (Deezer genre and label, words in the title);
+- duplicates within the window: if an album also comes out as a deluxe edition a day apart, only the plain version is kept;
+- a blacklist of artists I never want to see: either a playlist whose artists are all excluded, or a `sorties-exclusions.txt` file, one name per line.
 
-Les règles sont des expressions régulières et des seuils en tête de `sorties.py` : on les change à la main.
+The rules are regular expressions and thresholds at the top of `sorties.py`: change them by hand.
 
-## Pourquoi Deezer pour les discographies
+## Why Deezer for discographies
 
-Spotify sait lister les albums d'un artiste, mais l'application d'un développeur en « development mode » plafonne la route `/artists/{id}/albums` à un quota journalier très bas : après moins de 100 appels, elle répond 429 avec une attente de 24 heures. Avec plusieurs centaines d'artistes, c'est inutilisable.
+Spotify can list an artist's albums, but a developer app in "development mode" has the `/artists/{id}/albums` route capped at a very low daily quota: after fewer than 100 calls, it answers 429 with a 24-hour wait. With several hundred artists, that is unusable.
 
-Les discographies sont donc lues sur l'API publique de [Deezer](https://developers.deezer.com/api), sans clé. Spotify ne sert qu'à lire mes listes (artistes suivis, albums enregistrés, titres aimés, playlist), à retrouver chaque album retenu et à écrire dans la playlist. Un album retenu sur Deezer n'est ajouté que s'il existe comme album du même artiste sur Spotify, à sept jours de date près : sinon c'est un single pour Spotify, ou un homonyme.
+So discographies are read from the public [Deezer](https://developers.deezer.com/api) API, which needs no key. Spotify is only used to read my lists (followed artists, saved albums, liked tracks, playlist), to find each kept album and to write to the playlist. An album kept on Deezer is only added if it exists as an album by the same artist on Spotify, within seven days of the same date: otherwise it is a single for Spotify, or a namesake.
 
 ## Installation
 
-Il faut Python 3.9 ou plus récent. Le script n'utilise que la bibliothèque standard : rien à installer.
+You need Python 3.9 or newer. The script only uses the standard library: nothing to install.
 
-1. Récupère le dépôt :
+1. Get the repository:
 
    ```bash
    git clone https://github.com/ThomasHMD/sorties-spotify
    cd sorties-spotify
    ```
 
-2. Crée une application sur le [tableau de bord développeur Spotify](https://developer.spotify.com/dashboard). Comme redirect URI, mets `http://127.0.0.1:8888/callback`. En development mode, ajoute ton propre compte Spotify dans les utilisateurs de l'application.
+2. Create an app on the [Spotify developer dashboard](https://developer.spotify.com/dashboard). As redirect URI, use `http://127.0.0.1:8888/callback`. In development mode, add your own Spotify account to the app's users.
 
-3. Crée une playlist vide dans Spotify (le script y ajoute des titres en haut et en retire les plus anciens : n'y garde rien d'autre) et note son identifiant ou son lien.
+3. Create an empty playlist in Spotify (the script adds tracks at the top and removes the oldest ones: keep nothing else in it) and note its ID or link.
 
-4. Copie `.env.example` en `.env` et remplis `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` et `SORTIES_PLAYLIST`.
+4. Copy `.env.example` to `.env` and fill in `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET` and `SORTIES_PLAYLIST`.
 
-5. Obtiens le refresh token avec les droits nécessaires (lecture des artistes suivis, de la bibliothèque et des playlists, écriture dans les playlists) :
+5. Get the refresh token with the required permissions (read followed artists, library and playlists, write to playlists):
 
    ```bash
    python3 autoriser.py
    ```
 
-   Le navigateur s'ouvre, tu acceptes, et `SPOTIFY_REFRESH_TOKEN` est écrit dans le `.env`. Si le script répond un jour `invalid_grant`, le jeton a expiré : relance cette commande.
+   The browser opens, you accept, and `SPOTIFY_REFRESH_TOKEN` is written to `.env`. If the script ever answers `invalid_grant`, the token has expired: run this command again.
 
-Réglages, par le `.env` ou par un argument de la ligne de commande :
+Settings, through `.env` or a command-line argument:
 
-| Variable | Argument | Rôle |
+| Variable | Argument | Role |
 |---|---|---|
-| `SORTIES_PLAYLIST` | `--playlist` | la playlist à tenir à jour (identifiant ou lien), obligatoire |
-| `SORTIES_EXCLUSION_PLAYLIST` | `--exclusion` | une playlist dont les artistes sont toujours exclus (facultatif) |
-| `STATSFM_USER` | `--statsfm` | pseudo stats.fm dont le top 200 s'ajoute aux artistes (facultatif) |
-| `DEPUIS` | `--depuis AAAA-MM-JJ` | début de la fenêtre, obligatoire au premier passage |
+| `SORTIES_PLAYLIST` | `--playlist` | the playlist to keep up to date (ID or link), required |
+| `SORTIES_EXCLUSION_PLAYLIST` | `--exclusion` | a playlist whose artists are always excluded (optional) |
+| `STATSFM_USER` | `--statsfm` | stats.fm username whose top 200 is added to the artists (optional) |
+| `DEPUIS` | `--depuis AAAA-MM-JJ` | start of the window (YYYY-MM-DD), required on the first run |
 
-Pour la liste noire d'artistes, copie `sorties-exclusions.exemple.txt` en `sorties-exclusions.txt`.
+For the artist blacklist, copy `sorties-exclusions.exemple.txt` to `sorties-exclusions.txt`.
 
-## Utilisation
+## Usage
 
-Au premier passage, le script ne sait pas jusqu'où remonter : donne-lui une date de départ. Ce qui est sorti avant ne sera pas traité.
+On the first run, the script does not know how far back to go: give it a start date. Anything released before it is ignored.
 
 ```bash
-python3 sorties.py --depuis AAAA-MM-JJ            # essai à blanc : liste, n'écrit rien
-python3 sorties.py --depuis AAAA-MM-JJ --ecrire   # ajoute pour de vrai
+python3 sorties.py --depuis AAAA-MM-JJ            # dry run: lists, writes nothing
+python3 sorties.py --depuis AAAA-MM-JJ --ecrire   # adds for real
 ```
 
-Ensuite, plus besoin de date : le script reprend 21 jours avant son dernier passage.
+After that, no date needed: the script starts again 21 days before its last run.
 
 ```bash
 python3 sorties.py --ecrire
 ```
 
-Le premier passage est long (une requête Deezer par artiste, au débit autorisé) ; les suivants réutilisent les caches. L'état et les caches sont écrits à côté du script (`.sorties-etat.json` et `.cache/`).
+The first run is long (one Deezer request per artist, at the allowed rate); the next ones reuse the caches. State and caches are written next to the script (`.sorties-etat.json` and `.cache/`).
 
-Pour l'automatiser chaque samedi matin avec cron :
+To run it every Saturday morning with cron:
 
 ```cron
-0 9 * * 6  cd /chemin/vers/sorties-spotify && python3 sorties.py --ecrire
+0 9 * * 6  cd /path/to/sorties-spotify && python3 sorties.py --ecrire
 ```
 
-## Limites
+## Limits
 
-- Une sortie que Deezer n'a pas encore indexée n'arrive qu'au passage suivant (d'où le recul de 21 jours).
-- Les filtres sont des heuristiques : un album peut passer à tort, ou être écarté à tort. Le compte rendu de chaque passage liste tout ce qui est écarté, avec son motif.
-- L'ajout se fait album par album, avec une pause entre les appels pour ne pas faire verrouiller l'application par Spotify. Si l'API répond avec une très longue attente, le script s'arrête au lieu d'insister.
+- A release Deezer has not indexed yet only arrives on the next run (hence the 21-day look-back).
+- The filters are heuristics: an album can slip through, or be dropped by mistake. Each run's report lists everything that was dropped, with the reason.
+- Albums are added one at a time, with a pause between calls so that Spotify does not lock the app. If the API answers with a very long wait, the script stops instead of insisting.
 
-## Inspiré de
+## Inspired by
 
-- [Spotify Release List](https://github.com/jakubito/spotify-release-list) : l'outil que j'utilisais à la main, avec ses réglages d'artistes (suivis, albums enregistrés, titres aimés) et de types de sorties.
-- [specter-releases](https://github.com/statsfm/specter-releases) : le suivi des sorties de mes artistes préférés, côté stats.fm.
+- [Spotify Release List](https://github.com/jakubito/spotify-release-list): the tool I used by hand, with its artist settings (followed, saved albums, liked tracks) and release types.
+- [specter-releases](https://github.com/statsfm/specter-releases): tracking the releases of my favourite artists, on the stats.fm side.
 
-Ce que ce projet ajoute : tout est automatique et hebdomadaire, les filtres écartent aussi les rééditions, lives, BO et la musique pour enfants, et la playlist garde une fenêtre glissante de 6 mois au lieu de grossir sans fin.
+What this project adds: everything is automatic and weekly, the filters also drop reissues, live albums, soundtracks and children's music, and the playlist keeps a 6-month sliding window instead of growing forever.
 
-## Licence
+## License
 
-MIT, voir [`LICENSE`](./LICENSE).
+MIT, see [`LICENSE`](./LICENSE).
 
 ## Disclaimer
 
-Projet indépendant, **non affilié** à Spotify, Deezer ni stats.fm. Les marques « Spotify », « Deezer » et « stats.fm » appartiennent à leurs propriétaires respectifs.
+Independent project, **not affiliated** with Spotify, Deezer or stats.fm. "Spotify", "Deezer" and "stats.fm" are trademarks of their respective owners.
 
-Ce dépôt ne redistribue aucun contenu de ces services : il lit leurs API avec ton propre compte et écrit dans ta propre playlist. Respecte leurs conditions d'utilisation. Usage à tes propres risques.
+This repository redistributes no content from these services: it reads their APIs with your own account and writes to your own playlist. Respect their terms of use. Use at your own risk.
