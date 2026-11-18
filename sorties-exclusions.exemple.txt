@@ -1,0 +1,4 @@
+# Artistes jamais repris dans la playlist, un par ligne. Les # commencent un commentaire.
+# Copie ce fichier en sorties-exclusions.txt (à côté de sorties.py) et remplace les exemples.
+Petit Ours Brun
+Hans Zimmer

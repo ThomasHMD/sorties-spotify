@@ -1,0 +1,11 @@
+# clés et réglages : jamais dans git
+.env
+.env.*
+!.env.example
+# état et caches du script (créés à côté de sorties.py)
+.sorties-etat.json
+.cache/
+sorties-exclusions.txt
+__pycache__/
+*.pyc
+.DS_Store
