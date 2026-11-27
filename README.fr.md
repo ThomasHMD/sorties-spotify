@@ -2,9 +2,9 @@
 
 # Sorties Spotify
 
-**Une playlist Spotify des nouveautés qui se met à jour toute seule avec les nouveaux albums des artistes que j'écoute, et qui oublie ceux de plus de 6 mois.** Un « Release Radar » d'albums seulement, sans EP, singles, rééditions, lives ni compilations.
+**Une playlist Spotify des nouveautés qui se met à jour toute seule avec les nouveaux albums des artistes que j'écoute, et qui oublie ceux de plus de 6 mois.** Un « Release Radar » automatique : des albums pour la plupart des artistes, plus les singles, EP et featurings de mes 100 artistes les plus écoutés, sans rééditions, lives ni compilations.
 
-Chaque semaine, le script cherche les albums sortis depuis son dernier passage chez mes artistes, les ajoute en haut de ma playlist « Sorties (6 mois) », le plus récent en premier, et retire ceux sortis il y a plus de 6 mois. Résultat : j'ouvre la playlist et j'y trouve ce qui est sorti récemment, sans rien suivre à la main.
+Chaque semaine, le script regarde tout ce que mes artistes ont sorti ces 183 derniers jours, ajoute ce qui manque à ma playlist « Sorties (6 mois) », chaque sortie à sa place selon sa date, et retire les albums sortis il y a plus de 6 mois. À la fin d'un passage en écriture, il range la playlist : le plus récent en premier, chaque titre une seule fois. Résultat : j'ouvre la playlist et j'y trouve ce qui est sorti récemment, sans rien suivre à la main.
 
 ## Pourquoi
 
@@ -15,10 +15,11 @@ J'utilisais [Spotify Release List](https://github.com/jakubito/spotify-release-l
 Un passage, dans l'ordre :
 
 1. Rassemble mes artistes (voir plus bas).
-2. Pour chacun, lit sa discographie sur Deezer et garde les albums sortis depuis le dernier passage (moins 21 jours, car certaines sorties sont indexées en retard).
-3. Écarte ce qui n'est pas un vrai album (voir « Ce qui est filtré »).
-4. Retrouve chaque album retenu sur Spotify et ajoute ses titres au début de la playlist.
+2. Pour chacun, lit sa discographie sur Deezer et garde les sorties des 183 derniers jours. Les sorties déjà vues ne sont pas retraitées : un passage hebdomadaire reste léger.
+3. Écarte ce qui ne convient pas (voir « Ce qui est filtré »).
+4. Retrouve chaque sortie retenue sur Spotify et insère ses titres à la place que donne sa date de sortie, le plus récent en haut.
 5. Retire de la playlist les titres des albums sortis il y a plus de 183 jours.
+6. Range la playlist (passages en écriture seulement) : date de sortie décroissante, ordre des pistes de l'album conservé, un seul exemplaire de chaque titre. Quand un même titre est sur un single et sur un album, l'album l'emporte, puis la sortie la plus ancienne. `python3 sorties.py --ranger --ecrire` ne fait que cette étape.
 
 Ce que j'ajoute ou retire à la main est respecté : chaque album vu (ajouté, écarté ou déjà présent) est noté dans un petit fichier d'état, et un album que j'ai retiré à la main ne revient jamais. Sans l'option `--ecrire`, le script ne fait qu'un essai à blanc : il liste ce qu'il ajouterait et ce qu'il écarterait, sans rien écrire.
 
@@ -29,16 +30,19 @@ Quatre sources, réunies sans doublon :
 - les artistes que je suis sur Spotify ;
 - les artistes des albums que j'ai enregistrés dans ma bibliothèque ;
 - les artistes dont j'ai aimé au moins 3 titres ;
-- mes 200 artistes les plus écoutés sur [stats.fm](https://stats.fm) (facultatif : il suffit d'indiquer un pseudo de profil public).
+- mes 200 artistes les plus écoutés sur [stats.fm](https://stats.fm), depuis toujours (facultatif : il suffit d'indiquer un pseudo de profil public).
+
+Les 100 premiers de ce top stats.fm (le nombre est un réglage) ont plus que leurs albums : leurs singles, leurs EP et leurs featurings aussi, y compris le seul titre d'un feat sur l'album d'un autre artiste (jamais l'album entier). Ces sorties sont rapprochées de Spotify par ISRC, et l'identifiant Spotify de l'artiste du top doit figurer parmi les artistes crédités sur le titre, ce qui protège des homonymes.
 
 ## Ce qui est filtré
 
 Je ne veux que des albums de musique, pas le bruit autour :
 
-- les EP et les singles (moins de 7 titres) ;
+- les EP et les singles (moins de 7 titres), sauf pour les artistes du top ci-dessus ;
 - les compilations et les artistes divers ;
 - les rééditions : remasters, anniversaires, éditions deluxe sorties longtemps après l'original, « best of », et les albums dont la moitié des titres date de plus de deux ans ;
 - les lives, les remixes et les versions instrumentales ;
+- les prises d'archives et inédits (« take 3 », « work tape », « demo », « outtake ») ;
 - les bandes originales de films, séries et jeux ;
 - la musique pour enfants (genre et label Deezer, mots du titre) ;
 - les doublons dans la fenêtre : si un album sort aussi en version deluxe à un jour d'écart, seule la version sans mention est gardée ;
@@ -50,7 +54,7 @@ Les règles sont des expressions régulières et des seuils en tête de `sorties
 
 Spotify sait lister les albums d'un artiste, mais l'application d'un développeur en « development mode » plafonne la route `/artists/{id}/albums` à un quota journalier très bas : après moins de 100 appels, elle répond 429 avec une attente de 24 heures. Avec plusieurs centaines d'artistes, c'est inutilisable.
 
-Les discographies sont donc lues sur l'API publique de [Deezer](https://developers.deezer.com/api), sans clé. Spotify ne sert qu'à lire mes listes (artistes suivis, albums enregistrés, titres aimés, playlist), à retrouver chaque album retenu et à écrire dans la playlist. Un album retenu sur Deezer n'est ajouté que s'il existe comme album du même artiste sur Spotify, à sept jours de date près : sinon c'est un single pour Spotify, ou un homonyme.
+Les discographies sont donc lues sur l'API publique de [Deezer](https://developers.deezer.com/api), sans clé. Spotify ne sert qu'à lire mes listes (artistes suivis, albums enregistrés, titres aimés, playlist), à retrouver chaque album retenu et à écrire dans la playlist. Un album retenu sur Deezer n'est ajouté que s'il existe comme album du même artiste sur Spotify, à 35 jours de date près : sinon c'est un single pour Spotify, ou un homonyme.
 
 ## Installation
 
@@ -84,24 +88,28 @@ Réglages, par le `.env` ou par un argument de la ligne de commande :
 | `SORTIES_PLAYLIST` | `--playlist` | la playlist à tenir à jour (identifiant ou lien), obligatoire |
 | `SORTIES_EXCLUSION_PLAYLIST` | `--exclusion` | une playlist dont les artistes sont toujours exclus (facultatif) |
 | `STATSFM_USER` | `--statsfm` | pseudo stats.fm dont le top 200 s'ajoute aux artistes (facultatif) |
-| `DEPUIS` | `--depuis AAAA-MM-JJ` | début de la fenêtre, obligatoire au premier passage |
+| `STATSFM_TOP_PRIORITE` | `--top N` | combien des premiers artistes stats.fm ont aussi leurs singles, EP et featurings, de 0 à 200 (100 par défaut) |
+| `DEPUIS` | `--depuis AAAA-MM-JJ` | autre début de la fenêtre, facultatif : par défaut, les 183 derniers jours |
+| | `--ranger` | range seulement la playlist, sans chercher de sorties |
 
 Pour la liste noire d'artistes, copie `sorties-exclusions.exemple.txt` en `sorties-exclusions.txt`.
 
 ## Utilisation
 
-Au premier passage, le script ne sait pas jusqu'où remonter : donne-lui une date de départ. Ce qui est sorti avant ne sera pas traité.
+Pas besoin de date : chaque passage couvre les 183 derniers jours.
 
 ```bash
-python3 sorties.py --depuis AAAA-MM-JJ            # essai à blanc : liste, n'écrit rien
-python3 sorties.py --depuis AAAA-MM-JJ --ecrire   # ajoute pour de vrai
+python3 sorties.py            # essai à blanc : liste ce qu'il ajouterait, écarterait et rangerait, n'écrit rien
+python3 sorties.py --ecrire   # ajoute, retire et range pour de vrai
 ```
 
-Ensuite, plus besoin de date : le script reprend 21 jours avant son dernier passage.
+Pour ranger seulement la playlist (ordre par date de sortie, pas de titre en double) :
 
 ```bash
-python3 sorties.py --ecrire
+python3 sorties.py --ranger --ecrire   # sans --ecrire : essai à blanc
 ```
+
+Pour couvrir une autre période, donne une date de départ avec `--depuis AAAA-MM-JJ`.
 
 Le premier passage est long (une requête Deezer par artiste, au débit autorisé) ; les suivants réutilisent les caches. L'état et les caches sont écrits à côté du script (`.sorties-etat.json` et `.cache/`).
 
@@ -113,7 +121,7 @@ Pour l'automatiser chaque samedi matin avec cron :
 
 ## Limites
 
-- Une sortie que Deezer n'a pas encore indexée n'arrive qu'au passage suivant (d'où le recul de 21 jours).
+- Une sortie que Deezer n'a pas encore indexée n'arrive qu'à un passage ultérieur (chaque passage relit toute la fenêtre de 183 jours).
 - Les filtres sont des heuristiques : un album peut passer à tort, ou être écarté à tort. Le compte rendu de chaque passage liste tout ce qui est écarté, avec son motif.
 - L'ajout se fait album par album, avec une pause entre les appels pour ne pas faire verrouiller l'application par Spotify. Si l'API répond avec une très longue attente, le script s'arrête au lieu d'insister.
 
@@ -122,7 +130,7 @@ Pour l'automatiser chaque samedi matin avec cron :
 - [Spotify Release List](https://github.com/jakubito/spotify-release-list) : l'outil que j'utilisais à la main, avec ses réglages d'artistes (suivis, albums enregistrés, titres aimés) et de types de sorties.
 - [specter-releases](https://github.com/statsfm/specter-releases) : le suivi des sorties de mes artistes préférés, côté stats.fm.
 
-Ce que ce projet ajoute : tout est automatique et hebdomadaire, les filtres écartent aussi les rééditions, lives, BO et la musique pour enfants, et la playlist garde une fenêtre glissante de 6 mois au lieu de grossir sans fin.
+Ce que ce projet ajoute : tout est automatique et hebdomadaire, les filtres écartent aussi les rééditions, lives, BO et la musique pour enfants, les artistes les plus écoutés ont aussi leurs singles, EP et featurings, et la playlist garde une fenêtre glissante de 6 mois, toujours triée par date, au lieu de grossir sans fin.
 
 ## Licence
 

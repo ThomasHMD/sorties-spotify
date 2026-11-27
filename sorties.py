@@ -1,26 +1,32 @@
 #!/usr/bin/env python3
-"""sorties.py : tient à jour une playlist Spotify « Sorties (6 mois) » avec les nouveaux albums de tes artistes.
+"""sorties.py : tient à jour une playlist Spotify « Sorties (6 mois) » avec les nouvelles sorties de tes artistes.
 
 Chaque passage (prévu une fois par semaine) :
-  - ajoute en haut de la playlist les albums sortis depuis le dernier passage, le plus récent d'abord ;
-  - retire les albums sortis il y a plus de 6 mois (183 jours).
+  - ajoute les sorties des 183 derniers jours (6 mois) qui ne sont pas encore dans la playlist, chacune à sa place selon
+    sa date de sortie (la plus récente en haut) ;
+  - retire les albums sortis il y a plus de 6 mois ;
+  - range la playlist à la fin (avec --ecrire) : date de sortie décroissante, un seul exemplaire de chaque titre.
 
-Artistes : suivis sur Spotify, artistes des albums enregistrés, artistes à au moins 3 titres aimés,
-et (facultatif) le top 200 d'un profil stats.fm. Albums seulement : ni EP, ni rééditions, ni lives, ni compilations,
-ni BO, ni musique pour enfants, ni artistes exclus.
+Artistes : suivis sur Spotify, artistes des albums enregistrés, artistes à au moins 3 titres aimés, et (facultatif) le
+top 200 d'un profil stats.fm. Pour la plupart : albums seulement, ni rééditions, ni lives, ni compilations, ni BO, ni
+musique pour enfants, ni artistes exclus. Pour les 100 premiers du top stats.fm (réglable), s'ajoutent leurs singles,
+leurs EP et leurs featurings (y compris le seul titre d'un feat sur l'album d'un autre artiste), rapprochés de Spotify
+par ISRC et protégés des homonymes par l'identifiant Spotify de l'artiste. Les prises d'archives (take N, work tape,
+demo, outtake) sont écartées. Les dates de Spotify et de Deezer peuvent différer de 35 jours au plus.
 
 Sources : Spotify pour tes listes (en cache sur disque) et pour l'écriture ; **Deezer** pour les discographies.
 La route Spotify `/artists/{id}/albums` a un plafond journalier très bas en development mode (429 avec Retry-After
 de 24 h après moins de 100 appels) : ce script ne l'appelle jamais.
 
-Ce que tu ajoutes ou retires à la main est respecté. Chaque album vu (ajouté, écarté ou déjà présent) est noté dans
-l'état, sauvé après chaque album ajouté : un album retiré à la main ne revient jamais.
+Ce que tu ajoutes ou retires à la main est respecté. Chaque sortie vue (ajoutée, écartée ou déjà présente) est notée dans
+l'état, sauvé après chaque ajout : une sortie retirée à la main ne revient jamais.
 
-Usage : python3 sorties.py --depuis AAAA-MM-JJ            # premier passage, essai à blanc : liste, n'écrit rien
-        python3 sorties.py --depuis AAAA-MM-JJ --ecrire   # ajoute pour de vrai
-        python3 sorties.py --ecrire                       # passages suivants (dernier passage - 21 jours)
+Usage : python3 sorties.py                        # essai à blanc : liste ce qui serait ajouté, écarté, rangé
+        python3 sorties.py --ecrire               # ajoute, retire et range pour de vrai
+        python3 sorties.py --ranger --ecrire      # range seulement la playlist (sans --ecrire : essai à blanc)
+        python3 sorties.py --depuis AAAA-MM-JJ    # autre début de fenêtre (par défaut : 183 jours)
 Réglages (variables d'environnement, `.env` à côté du script, ou arguments : voir --help) :
-SORTIES_PLAYLIST, SORTIES_EXCLUSION_PLAYLIST, STATSFM_USER, DEPUIS.
+SORTIES_PLAYLIST, SORTIES_EXCLUSION_PLAYLIST, STATSFM_USER, STATSFM_TOP_PRIORITE, DEPUIS.
 Écarter un artiste pour toujours : une ligne dans sorties-exclusions.txt (modèle : sorties-exclusions.exemple.txt).
 """
 import argparse
@@ -44,16 +50,20 @@ import spotify as sp  # noqa: E402
 HERE = Path(__file__).resolve().parent
 def _arguments():
     p = argparse.ArgumentParser(
-        description="Tient à jour une playlist Spotify avec les nouveaux albums de tes artistes (essai à blanc sans --ecrire).")
+        description="Tient à jour une playlist Spotify avec les nouvelles sorties de tes artistes (essai à blanc sans --ecrire).")
     p.add_argument("--playlist", default=env.lire("SORTIES_PLAYLIST"), metavar="ID_OU_LIEN",
                    help="la playlist à tenir à jour, créée à l'avance (env : SORTIES_PLAYLIST)")
     p.add_argument("--exclusion", default=env.lire("SORTIES_EXCLUSION_PLAYLIST"), metavar="ID_OU_LIEN",
                    help="facultatif : une playlist dont les artistes sont toujours exclus (env : SORTIES_EXCLUSION_PLAYLIST)")
     p.add_argument("--statsfm", default=env.lire("STATSFM_USER"), metavar="PSEUDO",
                    help="facultatif : pseudo stats.fm (profil public) dont le top 200 s'ajoute aux artistes (env : STATSFM_USER)")
+    p.add_argument("--top", type=int, default=int(env.lire("STATSFM_TOP_PRIORITE", "100")), metavar="N",
+                   help="les N premiers artistes du top stats.fm ont aussi leurs singles, EP et feats, 0 à 200 (env : STATSFM_TOP_PRIORITE, défaut 100)")
     p.add_argument("--depuis", default=env.lire("DEPUIS"), metavar="AAAA-MM-JJ",
-                   help="début de la fenêtre ; obligatoire au premier passage (env : DEPUIS)")
-    p.add_argument("--ecrire", action="store_true", help="ajoute et retire pour de vrai (sinon : essai à blanc)")
+                   help="début de la fenêtre (env : DEPUIS ; défaut : les 183 derniers jours)")
+    p.add_argument("--ranger", action="store_true",
+                   help="range seulement la playlist (date décroissante, titres uniques) sans chercher de sorties")
+    p.add_argument("--ecrire", action="store_true", help="ajoute, retire et range pour de vrai (sinon : essai à blanc)")
     a = p.parse_args()
     for nom in ("playlist", "exclusion"):
         v = getattr(a, nom)
@@ -64,6 +74,8 @@ def _arguments():
             setattr(a, nom, m.group())
     if not a.playlist:
         p.error("la playlist à tenir à jour manque : --playlist ou SORTIES_PLAYLIST (dans le .env)")
+    if not 0 <= a.top <= 200:
+        p.error("--top : un nombre de 0 à 200")
     if a.depuis:
         try:
             datetime.date.fromisoformat(a.depuis)
@@ -81,13 +93,16 @@ EXCLUSIONS = HERE / "sorties-exclusions.txt"
 MIN_LIKES = 3
 MIN_TITRES = 7          # en dessous : EP (Stoned Jesus, 7 titres, était gardé)
 ECART_REEDITION = 90    # jours : une édition « deluxe » sortie plus de 90 j après l'originale = réédition
-RECUL = 21              # jours re-balayés à chaque passage (sorties indexées en retard)
+RECENT = 21             # jours : une sortie plus récente peut ne pas être encore indexée par Spotify (retentée au passage suivant)
 LIKES_COMPLET = 28      # jours : au-delà, les likes sont relus en entier (prise en compte des « unlike »)
 FENETRE = 183           # jours : au-delà, l'album sort de la playlist (« 6 mois »)
 TOP_STATSFM = 200       # artistes les plus écoutés (stats.fm, depuis toujours) ajoutés à la source
+TOP_PRIORITE = ARGS.top    # les premiers du top (après exclus, 100 par défaut) : singles, EP et feats en plus des albums
+FRAIS = 14              # jours : une fiche Deezer d'une sortie plus récente n'est pas mise en cache (elle peut encore bouger)
 USER_STATSFM = ARGS.statsfm   # facultatif
 VIEUX_TITRES = 2        # ans : un album dont la moitié des titres a un ISRC plus vieux = compilation / réédition
 ECRIRE = ARGS.ecrire
+MOTIFS_A_REVOIR = ("EP (", "artiste principal", "pas un album de cet artiste")   # écartés sous l'ancienne règle : revus pour le top 100
 GENRES_ENFANTS = {95, 457}   # Deezer « Jeunesse », « Livres audio »
 GENRES_OST = {173}           # Deezer « Films/Jeux vidéo » : pas de BO
 RE_OST = re.compile(r"soundtrack|\bost\b|original score|bande originale|\bb\.?o\.?\b|motion picture|"
@@ -99,11 +114,38 @@ VARIOUS = {"various artists", "multi interpretes", "verschiedene interpreten", "
 RE_REMIX = re.compile(r"\bremix(es|ed)?\b|\bremixx\b|\brework(s|ed)?\b", re.I)
 RE_REEDITION = re.compile(r"remaster|anniversary|anniversaire|expanded|r[ée][ée]dition|reissue|\bxx+\b|"
                           r"\bcollector|legacy edition|\barchives?\b|\b(19|20)\d\d (re)?mix\b|\bbest of\b|greatest hits|\blegends\b|"
-                          r"\bessentials?\b|\bthe very best\b|\boldies\b|\binstrumentals?\b", re.I)
+                          r"\bessentials?\b|\bthe very best\b|\boldies\b|\binstrumentals?\b|"
+                          r"\btake \d+\b|work tape|\bdemos?\b|\bouttakes?\b", re.I)   # prises d'archives
 RE_LIVE = re.compile(r"\blive\b|\bunplugged\b|\ben concert\b|\bin concert\b", re.I)
 RE_EDITION = re.compile(r"[(\[][^)\]]*(deluxe|edition|édition|version|bonus|extended)[^)\]]*[)\]]", re.I)
 RE_ENFANT = re.compile(r"comptine|berceuse|enfant|\bkids?\b|children|lullab|nursery|kinder|\bb[ée]b[ée]s?\b|"
                        r"petit ours brun|disney|dessin anim|pour apprendre|pour les petits|p'?tits?\b", re.I)
+
+
+def est_reedition(titre):
+    """RE_REEDITION, sauf un titre fait de « X » seuls (« XXX » n'est pas un « XX anniversary »)."""
+    return not re.fullmatch(r"x+", norm(titre)) and bool(RE_REEDITION.search(titre))
+
+
+def a_revoir(entree):
+    s = (entree or {}).get("statut", "")
+    return s.startswith("écarté") and any(m in s for m in MOTIFS_A_REVOIR)
+
+
+def annee_isrc(isrc, an):
+    """Année de l'ISRC (sur 2 chiffres, ramenée au siècle plausible par rapport à `an`), ou None."""
+    if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{3}\d{7}", isrc or ""):
+        return None
+    y = int(isrc[5:7])
+    return 2000 + y if y <= an % 100 else 1900 + y
+
+
+def position(dates, d):
+    """Index d'insertion dans une playlist triée par date décroissante : juste avant le premier titre pas plus récent."""
+    for i, x in enumerate(dates):
+        if x <= d:
+            return i
+    return len(dates)
 
 
 def norm(s):
@@ -175,6 +217,60 @@ def deezer_tout(chemin):
     return tout
 
 
+# Fiches Deezer en cache disque permanent (une sortie ou un titre ne change pas : date, artistes, crédits) :
+# les dates d'albums servent aux feats, qu'on retrouve sur des centaines d'albums d'autres artistes.
+_cache_dz = {"albums": None, "titres": None}
+
+
+def _charge(nom):
+    if _cache_dz[nom] is None:
+        _cache_dz[nom] = lire_json(CACHE / f"deezer-{nom}.json", {})
+    return _cache_dz[nom]
+
+
+def sauver_caches():
+    for nom, c in _cache_dz.items():
+        if c is not None:
+            ecrire_json(CACHE / f"deezer-{nom}.json", c)
+
+
+def _en_cache(nom, cle, fiche, date):
+    d = jour(date)
+    if d and (datetime.date.today() - d).days > FRAIS:
+        _charge(nom)[str(cle)] = fiche
+    return fiche
+
+
+def fiche_album(i):
+    """Fiche d'album Deezer réduite à ce que le script lit (même forme que la réponse de l'API)."""
+    c = _charge("albums")
+    if str(i) in c:
+        return c[str(i)]
+    f = deezer(f"album/{i}")
+    if not f:
+        return None
+    mince = {"id": f["id"], "title": f.get("title"), "release_date": f.get("release_date"), "record_type": f.get("record_type"),
+             "nb_tracks": f.get("nb_tracks", 0), "genre_id": f.get("genre_id"), "label": f.get("label"),
+             "artist": {"id": (f.get("artist") or {}).get("id"), "name": (f.get("artist") or {}).get("name")},
+             "contributors": [{"id": x["id"], "name": x["name"]} for x in f.get("contributors", [])],
+             "genres": {"data": [{"id": g["id"]} for g in (f.get("genres") or {}).get("data", [])]}}
+    return _en_cache("albums", i, mince, mince["release_date"])
+
+
+def fiche_titre(i):
+    c = _charge("titres")
+    if str(i) in c:
+        return c[str(i)]
+    f = deezer(f"track/{i}")
+    if not f:
+        return None
+    mince = {"id": f["id"], "title": f.get("title"), "isrc": f.get("isrc"), "release_date": f.get("release_date"),
+             "album": {"id": (f.get("album") or {}).get("id"), "title": (f.get("album") or {}).get("title")},
+             "artist": {"id": (f.get("artist") or {}).get("id"), "name": (f.get("artist") or {}).get("name")},
+             "contributors": [{"id": x["id"], "name": x["name"]} for x in f.get("contributors", [])]}
+    return _en_cache("titres", i, mince, mince["release_date"])
+
+
 # ---------------------------------------------------------------- Listes Spotify de l'utilisateur (en cache)
 def likes_spotify():
     """[(track_id, [(artist_id, nom)…])]. Relecture partielle (jusqu'au premier like connu), complète tous les 28 j."""
@@ -228,11 +324,59 @@ def spotify_album(titre, artistes_dz, ids_sp, date):
                 if a and a.get("album_type") == "album"
                 and any(x["id"] in ids_sp for x in a["artists"])
                 and base(a["name"]) == base(titre)
-                and jour(a.get("release_date")) and abs((jour(a["release_date"]) - date).days) <= 7]
+                and jour(a.get("release_date")) and abs((jour(a["release_date"]) - date).days) <= 35]
         if bons:
             bons.sort(key=lambda a: (norm(a["name"]) != norm(titre), abs((jour(a["release_date"]) - date).days)))
             return bons[0]
     return None
+
+
+SP_APPELS = [0]
+_sp_requete = sp.requete
+
+
+def _sp_compte(*a, **k):
+    SP_APPELS[0] += 1
+    return _sp_requete(*a, **k)
+
+
+sp.requete = _sp_compte   # `sp.pages` appelle la même fonction : tous les appels Spotify sont comptés
+
+
+def spotify_titre(cache, isrc, titre, nom, spids, date, fen_debut):
+    """Retrouve un titre sur Spotify : d'abord par ISRC, puis artiste + titre. L'id Spotify de l'artiste du top 100 (`spid`)
+    (un de ses ids) doit être crédité sur le titre (homonymes), le titre lisible, l'album daté dans la fenêtre (sinon il serait retiré au
+    passage suivant). Rend (titre Spotify ou None, remarque)."""
+    cle = f"{isrc}|{','.join(sorted(spids))}"
+    if isrc and cle in cache:
+        return cache[cle], None
+    requetes = ([f"isrc:{isrc}"] if isrc else []) + [f'track:"{titre.replace(chr(34), " ")}" artist:"{nom.replace(chr(34), " ")}"']
+    vus_ailleurs = 0
+    for q in requetes:
+        d = sp.requete("GET", "search?type=track&limit=10&market=FR&q=" + urllib.parse.quote(q))
+        bons = []
+        for t in d["tracks"]["items"]:
+            if not t or t.get("is_playable") is False or not spids & {a["id"] for a in t["artists"]}:
+                continue
+            if not q.startswith("isrc:") and base(t["name"]) != base(titre):
+                continue
+            da = jour(t["album"].get("release_date"))
+            if not da:
+                continue
+            if da < fen_debut or (not q.startswith("isrc:") and abs((da - date).days) > 7):
+                vus_ailleurs += 1
+                continue
+            bons.append((t["album"].get("album_type") == "compilation", abs((da - date).days), t, da))
+        if bons:
+            bons.sort(key=lambda b: b[:2])
+            _, ecart, t, da = bons[0]
+            res = {"uri": t["uri"], "id": t["id"], "nom": t["name"], "album": t["album"]["name"], "album_id": t["album"]["id"],
+                   "album_type": t["album"].get("album_type"), "date": da.isoformat(),
+                   "artistes": [a["name"] for a in t["artists"]]}
+            if isrc:
+                cache[cle] = res
+            return res, (f"date Spotify à {ecart} j de Deezer" if ecart > 7 else None)
+    return None, ("Spotify ne l'a que dans une sortie plus ancienne que la fenêtre" if vus_ailleurs else None)
 
 
 def main():
@@ -241,15 +385,17 @@ def main():
     aujourdhui = datetime.date.today()
     if ARGS.depuis:
         depuis = datetime.date.fromisoformat(ARGS.depuis)
-    elif etat["dernier_passage"]:
-        depuis = datetime.date.fromisoformat(etat["dernier_passage"]) - datetime.timedelta(days=RECUL)
     else:
-        sys.exit("Premier passage : donner --depuis AAAA-MM-JJ (ce qui sort avant ne sera pas traité).")
+        # Toute la fenêtre de 6 mois à chaque passage. Ce qui est dans `vus` reste respecté : un album écarté ou retiré à la main ne revient pas.
+        depuis = aujourdhui - datetime.timedelta(days=FENETRE)
     print(f"Fenêtre : sorties du {depuis} au {aujourdhui}", flush=True)
 
     # 1. Ce qui est déjà dans la playlist (y compris ajouté à la main) : jamais reproposé
-    present = {}   # (artiste normalisé, titre de base) -> nom
+    present = {}   # (artiste normalisé, titre de base de l'ALBUM) -> nom
     perimes = []   # titres d'albums sortis il y a plus de FENETRE jours
+    entrees = []   # la playlist dans l'ordre : uri, date de l'album (prolongée vers le bas si imprécise), artistes crédités…
+    present_titres = {}   # (artiste normalisé, titre de base du TITRE) -> [entrées] : jamais de titre en double
+    fen_debut = aujourdhui - datetime.timedelta(days=FENETRE)
     for el in sp.pages(f"playlists/{PID}/items?limit=100"):
         t = sp.titre_de(el)
         da = jour((t or {}).get("album", {}).get("release_date"))
@@ -258,7 +404,15 @@ def main():
         if t and t.get("album"):
             for ar in t["album"]["artists"]:
                 present[(norm(ar["name"]), base(t["album"]["name"]))] = t["album"]["name"]
-    print(f"[1] playlist : {len(set(present.values()))} albums présents", flush=True)
+        if t and t.get("uri"):
+            e = {"uri": t["uri"], "date": da, "album_id": t["album"]["id"], "album_type": t["album"].get("album_type"),
+                 "total": t["album"].get("total_tracks", 0), "album": t["album"]["name"], "titre": t["name"],
+                 "artistes": [a["name"] for a in t["artists"]], "perime": bool(da and (aujourdhui - da).days > FENETRE)}
+            entrees.append(e)
+            for ar in t["artists"]:
+                present_titres.setdefault((norm(ar["name"]), base(t["name"])), []).append(e)
+    present_uris = {e["uri"] for e in entrees}
+    print(f"[1] playlist : {len(set(present.values()))} albums présents, {len(entrees)} titres", flush=True)
 
     # 2. Artistes : suivis ∪ albums enregistrés ∪ ≥ 3 likes (mêmes réglages que Spotify Release List)
     suivis = {a["id"]: a["name"] for a in liste_en_cache("suivis", "me/following?type=artist&limit=50", cle="artists")}
@@ -271,15 +425,17 @@ def main():
             compte[i] += 1
             noms[i] = n
     likes3 = {i for i, n in compte.items() if n >= MIN_LIKES}
-    top = {}
+    top, top_ids = {}, {}   # id Spotify (le 1er) -> nom ; -> tous les ids Spotify de stats.fm pour cet artiste (le 1er est parfois un profil fantôme)
     if USER_STATSFM:
         for off in range(0, TOP_STATSFM, 50):
             with urllib.request.urlopen(urllib.request.Request(
                     f"https://api.stats.fm/api/v1/users/{USER_STATSFM}/top/artists?range=lifetime&limit=50&offset={off}",
                     headers={"User-Agent": "sorties/1.0"}), timeout=30) as r:
                 for it in json.loads(r.read()).get("items", []):
-                    for i in it["artist"].get("externalIds", {}).get("spotify", [])[:1]:
+                    tous = it["artist"].get("externalIds", {}).get("spotify", [])
+                    for i in tous[:1]:
                         top[i] = it["artist"]["name"]
+                        top_ids[i] = set(tous)
     noms.update(top)
     noms.update(enr)
     noms.update(suivis)
@@ -294,6 +450,16 @@ def main():
     noirs = {norm(l.split("#")[0]) for l in (EXCLUSIONS.read_text().splitlines() if EXCLUSIONS.exists() else [])
              if l.split("#")[0].strip()}
     print(f"[2] exclusions : {len(exclus_playlist)} artistes de la playlist d'exclusion, {len(noirs)} dans {EXCLUSIONS.name}", flush=True)
+    # Top prioritaire : seule la liste noire retire un artiste de la liste (un artiste très écouté peut avoir un titre dans
+    # la playlist d'exclusion). Pour lui, la playlist d'exclusion ne vaut pas pour lui-même.
+    top100 = [(i, n) for i, n in top.items() if norm(n) not in noirs][:TOP_PRIORITE]
+    exclus_top = sorted(n for _, n in top100 if norm(n) in exclus_playlist)
+    print(f"[2] top {TOP_PRIORITE} : {len(top100)} artistes ; dont aussi dans la playlist d'exclusion (gardés : seule la liste noire les retire) : "
+          f"{', '.join(exclus_top) or 'aucun'}", flush=True)
+
+    def exclus(noms_, source=""):
+        """Vrai si l'un des artistes crédités est en liste noire ou dans la playlist d'exclusion (sauf l'artiste du top lui-même)."""
+        return any(norm(n) in noirs or (norm(n) in exclus_playlist and norm(n) != norm(source)) for n in noms_)
 
     # 3. Discographies Deezer
     table = lire_json(CACHE / "deezer-artistes.json", {})
@@ -312,6 +478,15 @@ def main():
     print(f"[3] {len(dz_ids)} artistes sur Deezer, {len(introuvables)} introuvables"
           + (f" : {', '.join(introuvables[:40])}{' …' if len(introuvables) > 40 else ''}" if introuvables else ""), flush=True)
 
+    dz_top = {}   # id Deezer -> (id Spotify, nom) des 100 premiers du top
+    for spid, _ in top100:
+        dz = table.get(noms[spid])
+        if dz:
+            dz_top[dz] = (top_ids[spid], noms[spid])
+    print(f"[3] top {TOP_PRIORITE} stats.fm (après exclus) : {len(dz_top)} sur Deezer ; sans correspondance : "
+          f"{', '.join(noms[i] for i, _ in top100 if not table.get(noms[i])) or 'aucun'}", flush=True)
+    print("    " + " · ".join(f"{n}={dz}" for dz, (_, n) in dz_top.items()), flush=True)
+
     discos, candidats = {}, {}
     for n, dz in enumerate(dz_ids, 1):
         disco = deezer_tout(f"artist/{dz}/albums?limit=100")
@@ -319,13 +494,14 @@ def main():
         for a in disco:
             da = jour(a.get("release_date"))
             if da and depuis <= da <= aujourdhui and a.get("record_type") in ("album", "compile"):
-                candidats.setdefault(a["id"], (a, dz))
+                if a["id"] not in candidats or (dz in dz_top and candidats[a["id"]][1] not in dz_top):
+                    candidats[a["id"]] = (a, dz)   # l'artiste du top 100 passe avant les autres
         if n % 100 == 0:
             print(f"    discographies {n}/{len(dz_ids)}", flush=True)
     print(f"[3] {len(candidats)} albums Deezer dans la fenêtre", flush=True)
 
     # 4. Tri (les écartés sont notés par id Deezer : jamais repassés)
-    ecarts, retenus, deja_la = [], [], []
+    ecarts, retenus, deja_la, titres_alb = [], [], [], {}
 
     def ecarter(a, artiste, motif):
         ecarts.append((a, artiste, motif))
@@ -343,13 +519,13 @@ def main():
             continue
         if a.get("record_type") == "compile" or norm(nom) in VARIOUS:
             ecarter(a, nom, "compilation"); continue
-        if norm(nom) in noirs or norm(nom) in exclus_playlist or RE_ENFANT.search(titre):
+        if norm(nom) in noirs or (norm(nom) in exclus_playlist and dz not in dz_top) or RE_ENFANT.search(titre):
             ecarter(a, nom, "enfants / liste noire"); continue
         if RE_OST.search(titre):
             ecarter(a, nom, "BO"); continue
         if RE_REMIX.search(titre):
             ecarter(a, nom, "remix"); continue
-        if RE_REEDITION.search(titre):
+        if est_reedition(titre):
             ecarter(a, nom, "réédition (titre)"); continue
         if RE_LIVE.search(titre):
             ecarter(a, nom, "live (titre)"); continue
@@ -359,10 +535,12 @@ def main():
                     and (da - jour(x["release_date"])).days > ECART_REEDITION]
             if orig:
                 ecarter(a, nom, f"réédition (original du {orig[0]['release_date']})"); continue
-        fiche = deezer(f"album/{a['id']}")
+        fiche = fiche_album(a["id"])
         if not fiche:
             ecarter(a, nom, "fiche Deezer introuvable"); continue
         if fiche.get("artist", {}).get("id") != dz:
+            if dz in dz_top:
+                continue   # invité sur l'album d'un autre : seuls ses titres comptent (catégorie top 100, plus bas)
             ecarter(a, nom, f"artiste principal : {fiche.get('artist', {}).get('name')}"); continue
         contrib = [norm(c["name"]) for c in fiche.get("contributors", [])]
         if any(c in VARIOUS for c in contrib) or norm(fiche.get("artist", {}).get("name")) in VARIOUS:
@@ -374,6 +552,8 @@ def main():
             ecarter(a, nom, "BO (genre Deezer)"); continue
         n_titres = fiche.get("nb_tracks", 0)
         if n_titres < MIN_TITRES:
+            if dz in dz_top:
+                continue   # EP d'un artiste du top 100 : pris comme EP (catégorie top 100, plus bas)
             ecarter(a, nom, f"EP ({n_titres} titres)"); continue
         pistes = deezer_tout(f"album/{a['id']}/tracks?limit=100")
         titres = [t["title"] for t in pistes]
@@ -386,6 +566,7 @@ def main():
             ecarter(a, nom, "live (titres)"); continue
         if RE_ENFANT.search(" ".join(titres[:6])):
             ecarter(a, nom, "enfants (titres)"); continue
+        titres_alb[a["id"]] = titres
         retenus.append((a, nom, n_titres))
 
     # Doublons dans la fenêtre (U2 « Carnaval De Luz » et sa Deluxe à un jour d'écart) : la version sans mention gagne
@@ -400,35 +581,273 @@ def main():
             ecarter(a, nom, f"doublon de « {versions[0][0]['title']} »")
     ajouts.sort(key=lambda v: v[0]["release_date"], reverse=True)
 
+
+    # 4b. Top 100 stats.fm : singles, EP (même invité) et feats, en plus des albums. Fenêtre entière de FENETRE jours.
+    ecarts2, deja2 = [], []   # (date, artiste source, titre, motif) ; (date, artiste source, titre, déjà là)
+    cands, kinds, traites_rel, pendant = [], {}, {}, set()
+
+    def ecarter2(date, source, titre, motif, cle=None):
+        ecarts2.append((date, source, titre, motif))
+        if cle:
+            vus[cle] = {"statut": f"écarté : {motif}", "nom": titre, "date": date, "artiste": source}
+
+    def noms_de(f):
+        return [(f.get("artist") or {}).get("name") or ""] + [c["name"] for c in f.get("contributors", [])]
+
+    def filtre_titre(titre):
+        """Motif d'écart d'après un titre (d'album ou de piste), ou None."""
+        if RE_ENFANT.search(titre):
+            return "enfants (titre)"
+        if RE_OST.search(titre):
+            return "BO"
+        if RE_REMIX.search(titre):
+            return "remix"
+        if est_reedition(titre):
+            return "réédition (titre)"
+        if RE_LIVE.search(titre):
+            return "live (titre)"
+        return None
+
+    def filtre_album(f):
+        """Motif d'écart d'après la fiche d'album (compilation, genre, label), ou None."""
+        if f.get("record_type") == "compile" or norm((f.get("artist") or {}).get("name")) in VARIOUS \
+                or any(norm(c["name"]) in VARIOUS for c in f.get("contributors", [])):
+            return "compilation"
+        genres = {g["id"] for g in f.get("genres", {}).get("data", [])}
+        if genres & GENRES_ENFANTS or f.get("genre_id") in GENRES_ENFANTS or RE_LABEL_ENFANT.search(f.get("label") or ""):
+            return "enfants (genre Deezer)"
+        if genres & GENRES_OST or f.get("genre_id") in GENRES_OST:
+            return "BO (genre Deezer)"
+        return None
+
+    def candidat(dz, rid, rtitre, date, t, credites, bloc, genre, cle_titre):
+        spid, nom = dz_top[dz]
+        if cle_titre and cle_titre in vus:
+            return
+        if exclus(credites, nom):
+            ecarter2(date.isoformat(), nom, t["title"], "artiste exclu crédité", cle_titre); return
+        m = filtre_titre(t["title"])
+        if m:
+            ecarter2(date.isoformat(), nom, t["title"], m, cle_titre); return
+        ya = annee_isrc(t.get("isrc"), date.year)
+        if ya and ya < date.year - VIEUX_TITRES + 1:
+            ecarter2(date.isoformat(), nom, t["title"], f"vieux titre (ISRC de {ya})", cle_titre); return
+        kinds[bloc] = genre
+        cands.append({"dz": dz, "spid": spid, "nom": nom, "rid": rid, "rtitre": rtitre, "date": date, "tid": t["id"],
+                      "titre": t["title"], "isrc": t.get("isrc"), "credites": {norm(c) for c in credites if c},
+                      "porteur": (t.get("artist") or {}).get("name") or "", "bloc": bloc, "genre": genre})
+
+    # 4b-1. Sorties listées dans la discographie Deezer de l'artiste : singles, EP, albums où il n'est qu'invité
+    sorties = {}
+    for dz in dz_top:
+        for a in discos.get(dz, []):
+            da = jour(a.get("release_date"))
+            if da and fen_debut <= da <= aujourdhui and a.get("record_type") in ("single", "ep", "album"):
+                sorties.setdefault(a["id"], (a, dz))
+    for a, dz in sorted(sorties.values(), key=lambda x: x[0]["release_date"], reverse=True):
+        spid, nom = dz_top[dz]
+        cle, titre, da = f"dz:{a['id']}", a["title"], jour(a["release_date"])
+        if cle in vus and not a_revoir(vus[cle]):
+            continue
+        fiche = fiche_album(a["id"])
+        if not fiche:
+            continue
+        principal = (fiche.get("artist") or {}).get("id") == dz
+        n_titres = fiche.get("nb_tracks", 0)
+        if a["record_type"] == "album" and principal and n_titres >= MIN_TITRES and "pas un album" not in vus.get(cle, {}).get("statut", ""):
+            continue   # un vrai album de l'artiste : règle d'origine (étape 4)
+        m = filtre_titre(titre) or filtre_album(fiche) or (exclus(noms_de(fiche), nom) and principal and "artiste exclu crédité")
+        if not m and RE_EDITION.search(titre):
+            b = base(titre)
+            orig = [x for x in discos[dz] if x["id"] != a["id"] and base(x["title"]) == b and jour(x.get("release_date"))
+                    and (da - jour(x["release_date"])).days > ECART_REEDITION]
+            if orig:
+                m = f"réédition (original du {orig[0]['release_date']})"
+        if m:
+            ecarter2(a["release_date"], nom, titre, m, cle); continue
+        pistes = deezer_tout(f"album/{a['id']}/tracks?limit=100")
+        if principal:
+            an = da.year
+            annees = [annee_isrc(t.get("isrc"), an) for t in pistes]
+            annees = [y for y in annees if y]
+            vieux = [y for y in annees if y < an - VIEUX_TITRES + 1]
+            if annees and len(vieux) * 2 >= len(annees):
+                ecarter2(a["release_date"], nom, titre, f"vieux titres ({len(vieux)}/{len(annees)} ISRC)", cle); continue
+            if pistes and sum(bool(RE_LIVE.search(t["title"])) for t in pistes) * 2 >= len(pistes):
+                ecarter2(a["release_date"], nom, titre, "live (titres)", cle); continue
+            genre = "single" if a["record_type"] == "single" else "EP"
+            for t in pistes:
+                if len(pistes) > 1 and filtre_titre(t["title"]):
+                    ecarter2(a["release_date"], nom, f"{titre} / {t['title']}", filtre_titre(t["title"])); continue
+                candidat(dz, a["id"], titre, da, {**t, "artist": t.get("artist") or fiche["artist"]}, noms_de(fiche) + [nom],
+                         cle, genre, None)
+        else:
+            genre = "single (invité)" if a["record_type"] in ("single", "ep") else "feat"
+            for t in pistes:
+                ft = fiche_titre(t["id"])
+                if ft and (dz in {c["id"] for c in ft["contributors"]} or ft["artist"]["id"] == dz):
+                    candidat(dz, a["id"], titre, da, ft, [ft["artist"]["name"]] + [c["name"] for c in ft["contributors"]],
+                             f"dzt:{ft['id']}", genre, f"dzt:{ft['id']}")
+        traites_rel[cle] = (titre, a["release_date"], nom)
+
+    # 4b-2. Feats sur l'album d'un autre, absents de la discographie : top 100 titres de l'artiste + titres « feat. <nom> »
+    ids_disco = {dz: {x["id"] for x in discos.get(dz, [])} for dz in dz_top}
+    for n, (dz, (spid, nom)) in enumerate(dz_top.items(), 1):
+        tops = (deezer(f"artist/{dz}/top?limit=100") or {}).get("data", [])
+        rech = (deezer("search/track?limit=100&q=" + urllib.parse.quote(f'"feat. {nom}"')) or {}).get("data", [])
+        vus_t = set()
+        for t in tops + [x for x in rech if norm(nom) in norm(x["title"])]:
+            alb = t.get("album") or {}
+            if t["id"] in vus_t or t["artist"]["id"] == dz or not alb.get("id") or alb["id"] in ids_disco[dz]:
+                continue
+            vus_t.add(t["id"])
+            cle = f"dzt:{t['id']}"
+            if cle in vus:
+                continue
+            fa = fiche_album(alb["id"])
+            da = jour((fa or {}).get("release_date"))
+            if not da or not (fen_debut <= da <= aujourdhui):
+                continue
+            m = filtre_album(fa) or filtre_titre(fa["title"])
+            if m:
+                ecarter2(fa["release_date"], nom, f"{t['title']} (sur « {fa['title']} »)", m, cle); continue
+            ft = fiche_titre(t["id"])
+            if not ft or dz not in ({c["id"] for c in ft["contributors"]} | {ft["artist"]["id"]}):
+                continue   # simple homonymie dans le titre : pas un feat de cet artiste
+            candidat(dz, alb["id"], fa["title"], da, ft, [ft["artist"]["name"]] + [c["name"] for c in ft["contributors"]],
+                     cle, "single (invité)" if fa.get("record_type") in ("single", "ep") else "feat", cle)
+        if n % 25 == 0:
+            sauver_caches()
+            print(f"    feats {n}/{len(dz_top)}", flush=True)
+    sauver_caches()
+
+    # 4b-3. Doublons : jamais un titre déjà dans la playlist, dans un album à ajouter, ou déjà retenu plus haut
+    albums_prevus = {}
+    for a, nom, _ in ajouts:
+        for tt in titres_alb.get(a["id"], []):
+            albums_prevus[(norm(nom), base(tt))] = a["title"]
+    prevus, finals = {}, []
+    for c in sorted(cands, key=lambda c: c["date"], reverse=True):
+        bt = base(c["titre"])
+        e = next((e for n in c["credites"] for e in present_titres.get((n, bt), [])), None)
+        if e:
+            deja2.append((c["date"].isoformat(), c["nom"], c["titre"], f"déjà dans la playlist ({e['album']})")); continue
+        alb_p = next((albums_prevus[(n, bt)] for n in c["credites"] if (n, bt) in albums_prevus), None)
+        if alb_p:
+            ecarter2(c["date"].isoformat(), c["nom"], c["titre"], f"déjà dans l'album ajouté « {alb_p} »"); continue
+        autre = next((prevus[(n, bt)] for n in c["credites"] if (n, bt) in prevus), None)
+        if autre:
+            ecarter2(c["date"].isoformat(), c["nom"], c["titre"], f"doublon de « {autre['rtitre']} »"); continue
+        for n in c["credites"]:
+            prevus[(n, bt)] = c
+        finals.append(c)
+
+    # 4b-4. Rapprochement Spotify (lecture seule), par ISRC puis artiste + titre
+    sp_cache = lire_json(CACHE / "spotify-isrc.json", {})
+    for c in finals:
+        c["sp"], c["rem"] = spotify_titre(sp_cache, c["isrc"], c["titre"], c["nom"], c["spid"], c["date"], fen_debut)
+    ecrire_json(CACHE / "spotify-isrc.json", sp_cache)
+    blocs2, introuvables2 = {}, []
+    for c in finals:
+        blocs2.setdefault(c["bloc"], []).append(c)
+    blocs_ok = []   # blocs prêts : dict(cle, genre, date, cands trouvés)
+    for cle_b, liste in blocs2.items():
+        trouves = [c for c in liste if c["sp"] and c["sp"]["uri"] not in present_uris]
+        manquants = [c for c in liste if not c["sp"]]
+        recent = (aujourdhui - liste[0]["date"]).days <= RECENT
+        pendant.update(f"dz:{c['rid']}" for c in manquants)
+        for c in manquants:
+            introuvables2.append((c["date"].isoformat(), c["nom"], c["titre"], c["porteur"], c["rem"] or "introuvable par ISRC ni par titre"
+                                  + (" (sortie récente : la sortie entière est retentée au prochain passage)" if recent and trouves else "")))
+        if not trouves or (manquants and recent):
+            continue
+        blocs_ok.append({"cle": cle_b, "genre": kinds[cle_b], "date": jour(trouves[0]["sp"]["date"]) or trouves[0]["date"],
+                         "titres": trouves, "n": len(trouves)})
+
+    # Retraits : albums de plus de 6 mois + titres de singles/feats repris dans un album qui arrive
+    a_retirer = {u: n for u, n in perimes}
+    doublons_albums = {}
+    for a, nom, n in ajouts:
+        for tt in titres_alb.get(a["id"], []):
+            for e in present_titres.get((norm(nom), base(tt)), []):
+                if (e["album_type"] != "album" or e["total"] < n) and e["uri"] not in a_retirer:
+                    a_retirer[e["uri"]] = f"{e['artistes'][0]} — {e['titre']} (sur « {e['album']} »)"
+                    doublons_albums[e["uri"]] = (a["title"], e["titre"], e["album"])
+
+    def simuler(elements, retraits):
+        """Positions d'insertion (index dans la playlist après retraits) : elements = [(clé, date, nombre)], du plus ancien."""
+        dates, d_prec = [], datetime.date.max
+        for e in entrees:
+            if e["uri"] in retraits:
+                continue
+            d_prec = e["date"] or d_prec
+            dates.append(d_prec)
+        pos = {}
+        for cle_e, d, n in sorted(elements, key=lambda x: x[1]):
+            pos[cle_e] = position(dates, d)
+            dates[pos[cle_e]:pos[cle_e]] = [d] * n
+        return pos
+
     # 5. Compte rendu
+    elements = [(("alb", a["id"]), jour(a["release_date"]), n) for a, _, n in ajouts] + \
+               [(("bloc", b["cle"]), b["date"], b["n"]) for b in blocs_ok]
+    pos = simuler(elements, set(a_retirer))
     print(f"\nDéjà dans la playlist, retrouvés : {len(deja_la)}/{len(set(present.values()))}")
     for a, nom in deja_la:
         print(f"  = {a['release_date']}  {nom} — {a['title']}")
     print(f"\n=== {len(ajouts)} album(s) à ajouter ===")
-    for a, nom, n in ajouts:
-        print(f"  + {a['release_date']}  {nom} — {a['title']} ({n} titres)")
+    for a, nom, n in sorted(ajouts, key=lambda v: v[0]["release_date"], reverse=True):
+        print(f"  + {a['release_date']}  {nom} — {a['title']} ({n} titres)  [position {pos[('alb', a['id'])]}]")
     print(f"\n=== {len(ecarts)} écarté(s) ===")
     for a, nom, motif in sorted(ecarts, key=lambda e: e[0]["release_date"], reverse=True):
         print(f"  - {a['release_date']}  {nom} — {a['title']} : {motif}")
-    print(f"\nAppels Deezer : {DZ_APPELS[0]}")
+
+    def lister(titre, genres):
+        sel = [b for b in sorted(blocs_ok, key=lambda b: b["date"], reverse=True) if b["genre"] in genres]
+        print(f"\n=== Top 100 : {sum(b['n'] for b in sel)} titre(s) de {titre} à ajouter ({len(sel)} sortie(s)) ===")
+        for b in sel:
+            for c in b["titres"]:
+                sup = c["sp"]
+                extra = f" ; {c['rem']}" if c["rem"] else ""
+                print(f"  + {c['date']}  {c['nom']} — {c['titre']}  [{b['genre']}, porteur : {c['porteur']}, artistes Spotify : {', '.join(sup['artistes'])}"
+                      f"{' sur « ' + c['rtitre'] + ' »' if b['genre'] == 'feat' else ''}]  "
+                      f"Spotify : {sup['album']} ({sup['album_type']}, {sup['date']}){extra}  [position {pos[('bloc', b['cle'])]}]")
+
+    lister("singles / EP", ("single", "EP", "single (invité)"))
+    lister("feats sur l'album d'un autre", ("feat",))
+    print(f"\n=== Top 100 : {len(deja2)} titre(s) déjà dans la playlist ===")
+    for d_, n_, t_, m_ in sorted(deja2, reverse=True):
+        print(f"  = {d_}  {n_} — {t_} : {m_}")
+    print(f"\n=== Top 100 : {len(ecarts2)} écarté(s) ===")
+    for d_, n_, t_, m_ in sorted(ecarts2, reverse=True):
+        print(f"  - {d_}  {n_} — {t_} : {m_}")
+    print(f"\n=== Top 100 : {len(introuvables2)} titre(s) sans équivalent Spotify ===")
+    for d_, n_, t_, por, m_ in sorted(introuvables2, reverse=True):
+        print(f"  ? {d_}  {n_} — {t_} (porteur : {por}) : {m_}")
+    print(f"\nAppels Deezer : {DZ_APPELS[0]}   Appels Spotify : {SP_APPELS[0]}")
 
     sortants = sorted({n for _, n in perimes})
     print(f"\n=== {len(sortants)} album(s) de plus de 6 mois à retirer ===")
     for n in sortants:
         print(f"  × {n}")
+    print(f"\n=== {len(doublons_albums)} titre(s) de single / feat retirés car repris dans un album qui arrive ===")
+    for _, (alb_t, tit, alb_src) in doublons_albums.items():
+        print(f"  × {tit} (sur « {alb_src} ») → album « {alb_t} »")
 
     if not ECRIRE:
         print("Essai à blanc : rien écrit, état inchangé (--ecrire pour ajouter).")
         return
 
-    # 6. Écriture : un album à la fois, en position 0, du plus ancien au plus récent (le plus récent finit en haut).
-    #    État sauvé après chaque album : un échec en route ne laisse pas d'album ajouté sans trace.
+    # 6. Écriture. D'abord tout ce qui se résout côté Spotify (albums : ancienne méthode ; titres : déjà fait), puis les
+    #    retraits, puis les insertions du plus ancien au plus récent, chacune à sa place d'après la date de sortie.
+    #    État sauvé après chaque ajout : un échec en route ne laisse pas d'ajout sans trace.
     ecrire_json(ETAT, etat)   # les écartés d'abord
-    n_ajouts = 0
-    for a, nom, _ in reversed(ajouts):
+    plan = []
+    for a, nom, _ in ajouts:
         alb = spotify_album(a["title"], [nom], ids_sp, jour(a["release_date"]))
         if not alb:
-            # Pas d'album de CET artiste sur Spotify : single pour Spotify (H JeuneCrack) ou homonyme Deezer (Teebs)
+            # Pas d'album de CET artiste sur Spotify : single pour Spotify (H JeuneCrack) ou homonyme Deezer (Teebs).
+            # Artiste du top 100 : l'entrée sera revue au prochain passage (singles / EP, par ISRC).
             ecarter(a, nom, "pas un album de cet artiste sur Spotify (single ou homonyme)")
             ecrire_json(ETAT, etat)
             print(f"  · écarté : {nom} — {a['title']} (pas un album de cet artiste sur Spotify)", flush=True)
@@ -439,24 +858,94 @@ def main():
             print(f"  ! {nom} — {alb['name']} : {len(pistes_sp) - len(uris)} titre(s) non lisible(s) écarté(s)", flush=True)
         if not uris:
             continue   # pas encore lisible : retenté au prochain passage
+        plan.append({"date": jour(a["release_date"]), "uris": uris, "cle": f"dz:{a['id']}", "titre_dz": a["title"],
+                     "val": {"statut": f"ajouté le {aujourdhui}", "nom": a["title"], "date": a["release_date"],
+                             "artiste": nom, "spotify": alb["id"]}, "label": f"{nom} — {alb['name']}"})
+    for b in blocs_ok:
+        c0 = b["titres"][0]
+        val = {"statut": f"ajouté le {aujourdhui}", "nom": c0["rtitre"] if b["cle"].startswith("dz:") else c0["titre"],
+               "date": c0["date"].isoformat(), "artiste": c0["nom"], "top100": b["genre"]}
+        plan.append({"date": b["date"], "uris": [c["sp"]["uri"] for c in b["titres"]], "cle": b["cle"], "val": val,
+                     "label": f"{c0['nom']} — {c0['titre']}" + (f" (+{b['n'] - 1})" if b["n"] > 1 else "") + f" [{b['genre']}]"})
+    titres_plan = {x["titre_dz"] for x in plan if "titre_dz" in x}
+    retraits = {u for u, _ in perimes} | {u for u, (t, _, _) in doublons_albums.items() if t in titres_plan}
+    for i in range(0, len(retraits), 100):
+        sp.requete("DELETE", f"playlists/{PID}/items", {"items": [{"uri": u} for u in list(retraits)[i:i + 100]]})
+    if retraits:
+        print(f"  Retirés : {len(sortants)} album(s) de plus de 6 mois ({len(perimes)} titres) et "
+              f"{len(retraits) - len({u for u, _ in perimes})} titre(s) de singles repris dans un album")
+    dates, d_prec = [], datetime.date.max
+    for e in entrees:
+        if e["uri"] not in retraits:
+            d_prec = e["date"] or d_prec
+            dates.append(d_prec)
+    n_ajouts = 0
+    for x in sorted(plan, key=lambda x: x["date"]):
+        uris = [u for u in x["uris"] if u not in present_uris or u in retraits]
+        if not uris:
+            continue
+        p0 = position(dates, x["date"])
         for i in range(0, len(uris), 100):
-            sp.requete("POST", f"playlists/{PID}/items", {"uris": uris[i:i + 100], "position": i})
-        vus[f"dz:{a['id']}"] = {"statut": f"ajouté le {aujourdhui}", "nom": a["title"], "date": a["release_date"],
-                                "artiste": nom, "spotify": alb["id"]}
+            sp.requete("POST", f"playlists/{PID}/items", {"uris": uris[i:i + 100], "position": p0 + i})
+        dates[p0:p0] = [x["date"]] * len(uris)
+        vus[x["cle"]] = x["val"]
         ecrire_json(ETAT, etat)
         n_ajouts += 1
-        print(f"  ✓ {nom} — {alb['name']} ({len(uris)} titres)", flush=True)
-    for i in range(0, len(perimes), 100):
-        sp.requete("DELETE", f"playlists/{PID}/items", {"items": [{"uri": u} for u, _ in perimes[i:i + 100]]})
-    if perimes:
-        print(f"  Retirés : {len(sortants)} album(s) de plus de 6 mois ({len(perimes)} titres)")
+        print(f"  ✓ {x['label']} ({len(uris)} titres, position {p0})", flush=True)
+    # Sorties du top 100 examinées jusqu'au bout (rien en attente) : plus revues, sauf si ajoutées ci-dessus
+    for cle, (tt, dd, nn) in traites_rel.items():
+        if cle not in pendant and (cle not in vus or a_revoir(vus[cle])):
+            vus[cle] = {"statut": "traité (top 100)", "nom": tt, "date": dd, "artiste": nn}
     etat["dernier_passage"] = aujourdhui.isoformat()
     ecrire_json(ETAT, etat)
-    print(f"Écrit : {n_ajouts} album(s) ajouté(s) en haut de la playlist.")
+    print(f"Écrit : {n_ajouts} ajout(s) dans la playlist.")
+
+
+def ranger(ecrire=True):
+    """Remet la playlist en ordre : date de sortie décroissante, ordre des pistes de l'album conservé,
+    et un seul exemplaire de chaque titre (artiste principal, titre de base). En cas de doublon, on garde la version
+    d'un album plutôt que celle d'un single, puis la plus ancienne : une édition augmentée (Rolling Stones « Foreign
+    Tongues, Loose Lips », trilogie d'Ellie Goulding) ne garde que ses titres nouveaux. Réécrit la playlist d'un bloc
+    seulement si quelque chose change ; copie de l'ordre d'avant dans .cache/sorties/avant-rangement.json."""
+    items = [t for t in (sp.titre_de(el) for el in sp.pages(f"playlists/{PID}/items?limit=100")) if t and t.get("uri")]
+    garde = {}
+    for i, t in enumerate(items):
+        cle = (norm(t["artists"][0]["name"]) if t.get("artists") else "", base(t["name"]))
+        rang = (t["album"].get("album_type") != "album", t["album"].get("release_date") or "9999", i)
+        if cle not in garde or rang < garde[cle][0]:
+            garde[cle] = (rang, t["album"].get("id"))
+    # Dans un même album, des titres homonymes sont voulus (versions acoustiques de Tigercub) : on ne départage
+    # qu'entre albums différents
+    gardes = {i for i, t in enumerate(items)
+              if garde[(norm(t["artists"][0]["name"]) if t.get("artists") else "", base(t["name"]))][1] == t["album"].get("id")}
+    vus_uri, ordre = set(), []
+    for i, t in enumerate(items):
+        if i in gardes and t["uri"] not in vus_uri:
+            vus_uri.add(t["uri"])
+            ordre.append((i, t))
+    # Tri stable : date décroissante, puis l'album groupé dans l'ordre de ses pistes
+    ordre.sort(key=lambda x: (-int(re.sub(r"\D", "", (x[1]["album"].get("release_date") or "0").ljust(10, "0")[:10]) or 0),
+                              x[1]["album"].get("id") or "", x[1].get("disc_number", 1), x[1].get("track_number", 0), x[0]))
+    uris = [t["uri"] for _, t in ordre]
+    avant = [t["uri"] for t in items]
+    n_doublons = len(items) - len(uris)
+    print(f"Rangement : {len(items)} titres, {n_doublons} doublon(s) retiré(s), "
+          f"{'ordre déjà bon' if uris == avant else 'ordre corrigé'}", flush=True)
+    if uris == avant or not ecrire:
+        return
+    ecrire_json(CACHE / "avant-rangement.json", avant)
+    sp.requete("PUT", f"playlists/{PID}/items", {"uris": uris[:100]})
+    for i in range(100, len(uris), 100):
+        sp.requete("POST", f"playlists/{PID}/items", {"uris": uris[i:i + 100]})
 
 
 if __name__ == "__main__":
     try:
+        if ARGS.ranger:
+            ranger(ECRIRE)
+            sys.exit(0)
         main()
+        if ECRIRE:
+            ranger()
     except (sp.SpotifyErreur, RuntimeError, urllib.error.URLError) as e:
         sys.exit(f"ÉCHEC : {e}")
