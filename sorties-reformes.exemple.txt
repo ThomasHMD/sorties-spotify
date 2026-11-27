@@ -1,0 +1,4 @@
+# Artistes jamais traités comme « groupe séparé » ou « artiste disparu », un par ligne. Les # commencent un commentaire.
+# Utile quand MusicBrainz garde une date de fin pour un groupe pourtant reformé (reformation non enregistrée).
+# Copie ce fichier en sorties-reformes.txt (à côté de sorties.py) et remplace l'exemple.
+Nom d'un groupe reformé

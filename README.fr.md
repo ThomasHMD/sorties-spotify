@@ -42,11 +42,14 @@ Je ne veux que des albums de musique, pas le bruit autour :
 - les compilations et les artistes divers ;
 - les rééditions : remasters, anniversaires, éditions deluxe sorties longtemps après l'original, « best of », et les albums dont la moitié des titres date de plus de deux ans ;
 - les lives, les remixes et les versions instrumentales ;
+- les artistes disparus et les groupes séparés : une sortie est écartée quand MusicBrainz donne une date de fin à l'artiste plus de 12 mois avant la sortie (les rééditions de vieux catalogue passent sinon le filtre des vieux titres, leurs titres ayant un ISRC récent). Moins de 12 mois : sortie posthume récente, gardée. Pas de date de fin, artiste inconnu de MusicBrainz ou service en panne : rien n'est écarté ;
 - les prises d'archives et inédits (« take 3 », « work tape », « demo », « outtake ») ;
 - les bandes originales de films, séries et jeux ;
 - la musique pour enfants (genre et label Deezer, mots du titre) ;
 - les doublons dans la fenêtre : si un album sort aussi en version deluxe à un jour d'écart, seule la version sans mention est gardée ;
 - une liste noire d'artistes que je ne veux jamais voir : soit une playlist dont tous les artistes sont exclus, soit un fichier `sorties-exclusions.txt`, un nom par ligne.
+
+Si MusicBrainz porte encore comme séparé un groupe reformé (la reformation n'y a jamais été enregistrée), ajoute son nom à `sorties-reformes.txt` (un nom par ligne, `#` pour les commentaires ; modèle : `sorties-reformes.exemple.txt`) : cet artiste n'est jamais traité comme séparé ou disparu. Les artistes sont retrouvés par leur lien Spotify, puis par leur nom exact, à une requête par seconde ; les réponses sont gardées dans `.cache/sorties/musicbrainz.json` (les artistes vivants sont revérifiés tous les 90 jours).
 
 Les règles sont des expressions régulières et des seuils en tête de `sorties.py` : on les change à la main.
 
@@ -91,6 +94,7 @@ Réglages, par le `.env` ou par un argument de la ligne de commande :
 | `STATSFM_TOP_PRIORITE` | `--top N` | combien des premiers artistes stats.fm ont aussi leurs singles, EP et featurings, de 0 à 200 (100 par défaut) |
 | `DEPUIS` | `--depuis AAAA-MM-JJ` | autre début de la fenêtre, facultatif : par défaut, les 183 derniers jours |
 | | `--ranger` | range seulement la playlist, sans chercher de sorties |
+| | `--archives` | avec `--ranger` : retire aussi les titres d'artistes disparus et de groupes séparés déjà dans la playlist |
 
 Pour la liste noire d'artistes, copie `sorties-exclusions.exemple.txt` en `sorties-exclusions.txt`.
 
@@ -107,6 +111,12 @@ Pour ranger seulement la playlist (ordre par date de sortie, pas de titre en dou
 
 ```bash
 python3 sorties.py --ranger --ecrire   # sans --ecrire : essai à blanc
+```
+
+Pour retirer aussi, de la playlist telle qu'elle est, les titres d'artistes disparus et de groupes séparés (d'abord à blanc) :
+
+```bash
+python3 sorties.py --ranger --archives   # ajoute --ecrire pour écrire
 ```
 
 Pour couvrir une autre période, donne une date de départ avec `--depuis AAAA-MM-JJ`.

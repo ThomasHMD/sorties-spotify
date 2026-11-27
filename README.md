@@ -42,11 +42,14 @@ I only want music albums, not the noise around them:
 - compilations and various artists;
 - reissues: remasters, anniversary editions, deluxe editions released long after the original, "best of" albums, and albums where half of the tracks are more than two years old;
 - live albums, remixes and instrumental versions;
+- artists who have passed away and bands that split up: a release is dropped when MusicBrainz gives an end date for the artist more than 12 months before the release (reissues of old catalogue slip past the old-tracks filter, their tracks carrying a recent ISRC). Less than 12 months: a recent posthumous release, kept. No end date, artist unknown to MusicBrainz or service down: nothing is dropped;
 - archive takes and outtakes ("take 3", "work tape", "demo", "outtake");
 - film, TV and video game soundtracks;
 - children's music (Deezer genre and label, words in the title);
 - duplicates within the window: if an album also comes out as a deluxe edition a day apart, only the plain version is kept;
 - a blacklist of artists I never want to see: either a playlist whose artists are all excluded, or a `sorties-exclusions.txt` file, one name per line.
+
+If MusicBrainz still lists a reunited band as split up (the reunion was never recorded there), add its name to `sorties-reformes.txt` (one name per line, `#` for comments; model: `sorties-reformes.exemple.txt`): that artist is never treated as split up or deceased. Artists are looked up by their Spotify link, then by exact name, at one request per second; answers are cached in `.cache/sorties/musicbrainz.json` (living artists are checked again every 90 days).
 
 The rules are regular expressions and thresholds at the top of `sorties.py`: change them by hand.
 
@@ -91,6 +94,7 @@ Settings, through `.env` or a command-line argument:
 | `STATSFM_TOP_PRIORITE` | `--top N` | how many of the first stats.fm artists also get singles, EPs and features, 0 to 200 (default 100) |
 | `DEPUIS` | `--depuis AAAA-MM-JJ` | another start for the window (YYYY-MM-DD), optional: the default is the last 183 days |
 | | `--ranger` | only tidy the playlist, without looking for releases |
+| | `--archives` | with `--ranger`: also remove the tracks of deceased artists and split bands already in the playlist |
 
 For the artist blacklist, copy `sorties-exclusions.exemple.txt` to `sorties-exclusions.txt`.
 
@@ -107,6 +111,12 @@ To tidy the playlist only (order by release date, no duplicate tracks):
 
 ```bash
 python3 sorties.py --ranger --ecrire   # without --ecrire: dry run
+```
+
+To also remove, from the playlist as it is now, the tracks of deceased artists and split bands (dry run first):
+
+```bash
+python3 sorties.py --ranger --archives   # add --ecrire to write
 ```
 
 To cover another period, give a start date with `--depuis AAAA-MM-JJ`.

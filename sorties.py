@@ -18,16 +18,25 @@ Sources : Spotify pour tes listes (en cache sur disque) et pour l'écriture ; **
 La route Spotify `/artists/{id}/albums` a un plafond journalier très bas en development mode (429 avec Retry-After
 de 24 h après moins de 100 appels) : ce script ne l'appelle jamais.
 
+Artistes disparus et groupes séparés : une sortie est écartée (« archives (artiste disparu le AAAA-MM-JJ) » ou « archives
+(groupe séparé en AAAA) ») quand l'artiste a une fin de vie connue sur MusicBrainz plus de 12 mois avant la date de sortie
+(les rééditions d'archives passent sinon, leurs titres ayant un ISRC récent). Moins de 12 mois : sortie posthume, gardée.
+Fin inconnue, artiste absent de MusicBrainz ou service en panne : jamais bloquant. Un groupe reformé que MusicBrainz porte
+encore comme séparé : une ligne dans sorties-reformes.txt. Cache : .cache/sorties/musicbrainz.json (vivants revérifiés
+tous les 90 jours).
+
 Ce que tu ajoutes ou retires à la main est respecté. Chaque sortie vue (ajoutée, écartée ou déjà présente) est notée dans
 l'état, sauvé après chaque ajout : une sortie retirée à la main ne revient jamais.
 
 Usage : python3 sorties.py                        # essai à blanc : liste ce qui serait ajouté, écarté, rangé
         python3 sorties.py --ecrire               # ajoute, retire et range pour de vrai
         python3 sorties.py --ranger --ecrire      # range seulement la playlist (sans --ecrire : essai à blanc)
+        python3 sorties.py --ranger --archives    # retire aussi de la playlist les titres d'artistes disparus (avec --ecrire : pour de vrai)
         python3 sorties.py --depuis AAAA-MM-JJ    # autre début de fenêtre (par défaut : 183 jours)
 Réglages (variables d'environnement, `.env` à côté du script, ou arguments : voir --help) :
 SORTIES_PLAYLIST, SORTIES_EXCLUSION_PLAYLIST, STATSFM_USER, STATSFM_TOP_PRIORITE, DEPUIS.
 Écarter un artiste pour toujours : une ligne dans sorties-exclusions.txt (modèle : sorties-exclusions.exemple.txt).
+Garder un groupe reformé : une ligne dans sorties-reformes.txt (modèle : sorties-reformes.exemple.txt).
 """
 import argparse
 import datetime
@@ -63,6 +72,8 @@ def _arguments():
                    help="début de la fenêtre (env : DEPUIS ; défaut : les 183 derniers jours)")
     p.add_argument("--ranger", action="store_true",
                    help="range seulement la playlist (date décroissante, titres uniques) sans chercher de sorties")
+    p.add_argument("--archives", action="store_true",
+                   help="avec --ranger : retire aussi les titres d'artistes disparus ou de groupes séparés (MusicBrainz)")
     p.add_argument("--ecrire", action="store_true", help="ajoute, retire et range pour de vrai (sinon : essai à blanc)")
     a = p.parse_args()
     for nom in ("playlist", "exclusion"):
@@ -90,6 +101,7 @@ EXCLU_PID = ARGS.exclusion
 ETAT = HERE / ".sorties-etat.json"
 CACHE = HERE / ".cache" / "sorties"
 EXCLUSIONS = HERE / "sorties-exclusions.txt"
+REFORMES = HERE / "sorties-reformes.txt"   # artistes que MusicBrainz porte encore comme séparés / disparus à tort (reformation non enregistrée)
 MIN_LIKES = 3
 MIN_TITRES = 7          # en dessous : EP (Stoned Jesus, 7 titres, était gardé)
 ECART_REEDITION = 90    # jours : une édition « deluxe » sortie plus de 90 j après l'originale = réédition
@@ -102,6 +114,9 @@ FRAIS = 14              # jours : une fiche Deezer d'une sortie plus récente n'
 USER_STATSFM = ARGS.statsfm   # facultatif
 VIEUX_TITRES = 2        # ans : un album dont la moitié des titres a un ISRC plus vieux = compilation / réédition
 ECRIRE = ARGS.ecrire
+MB_UA = "sorties-spotify/1.0 ( https://github.com/ThomasHMD/sorties-spotify )"
+MB_REVERIF = 90         # jours : un artiste vivant (ou inconnu de MusicBrainz) est revérifié tous les 90 jours
+MB_DELAI = 12           # mois : une sortie plus de 12 mois après la fin de l'artiste = archives (moins : sortie posthume récente, gardée)
 MOTIFS_A_REVOIR = ("EP (", "artiste principal", "pas un album de cet artiste")   # écartés sous l'ancienne règle : revus pour le top 100
 GENRES_ENFANTS = {95, 457}   # Deezer « Jeunesse », « Livres audio »
 GENRES_OST = {173}           # Deezer « Films/Jeux vidéo » : pas de BO
@@ -174,6 +189,124 @@ def ecrire_json(p, d):
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1))
     tmp.replace(p)
+
+
+# ---------------------------------------------------------------- MusicBrainz : artiste disparu / groupe séparé
+# API publique, 1 requête/s au plus. Cache permanent .cache/sorties/musicbrainz.json : id Spotify -> {mbid, nom, type, fin,
+# verifie}. Un artiste disparu (fin connue) ne change plus : jamais relu. Un vivant, ou un inconnu de MusicBrainz : relu tous
+# les 90 jours. Une panne ou une réponse ambiguë ne conclut rien (et ne s'écrit pas en cache) : jamais un blocage.
+MB_APPELS = [0]
+_mb_dernier = [0.0]
+_mb_cache = [None]
+
+
+def _mb(chemin):
+    """GET MusicBrainz -> JSON, {} si 404, None si panne."""
+    for essai in range(3):
+        dt = time.time() - _mb_dernier[0]
+        if dt < 1.1:
+            time.sleep(1.1 - dt)
+        _mb_dernier[0] = time.time()
+        MB_APPELS[0] += 1
+        try:
+            with urllib.request.urlopen(urllib.request.Request(
+                    "https://musicbrainz.org/ws/2/" + chemin, headers={"User-Agent": MB_UA, "Accept": "application/json"}),
+                    timeout=30) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return {}
+            if e.code in (429, 503):
+                time.sleep(5 * (essai + 1))
+                continue
+            return None
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+            time.sleep(3)
+    return None
+
+
+def _mb_fiche(a):
+    """Fiche MusicBrainz d'un artiste -> {mbid, nom, type, fin} (fin = 'AAAA' / 'AAAA-MM' / 'AAAA-MM-JJ' ou None)."""
+    ls = a.get("life-span") or {}
+    fin = ls.get("end") if ls.get("ended") else None
+    return {"mbid": a["id"], "nom": a.get("name"), "type": a.get("type"), "fin": fin or None}
+
+
+def musicbrainz(spids, nom):
+    """Fiche MusicBrainz de l'artiste (ids Spotify essayés dans l'ordre, puis le nom), ou None si rien de sûr.
+    Résolution : lien URL Spotify -> artiste. À défaut, recherche par nom : un seul artiste au score 100 et au nom identique."""
+    if _mb_cache[0] is None:
+        _mb_cache[0] = lire_json(CACHE / "musicbrainz.json", {})
+    cache = _mb_cache[0]
+    spids = [spids] if isinstance(spids, str) else list(spids)
+    cle = spids[0]
+    c = cache.get(cle)
+    if c and (c.get("fin") or (datetime.date.today() - datetime.date.fromisoformat(c["verifie"])).days < MB_REVERIF):
+        return c if c.get("mbid") else None
+    fiche, panne = None, False
+    for i in spids[:3]:
+        r = _mb("url?resource=" + urllib.parse.quote(f"https://open.spotify.com/artist/{i}", safe="") + "&inc=artist-rels&fmt=json")
+        if r is None:
+            panne = True
+            continue
+        arts = [rel["artist"] for rel in r.get("relations", []) if rel.get("artist")]
+        if arts:
+            r2 = _mb(f"artist/{arts[0]['id']}?fmt=json")
+            if r2 and r2.get("id"):
+                fiche = _mb_fiche(r2)
+                break
+            panne = panne or r2 is None
+    if not fiche and not panne:
+        r = _mb("artist?fmt=json&limit=5&query=" + urllib.parse.quote(f'artist:"{nom}"'))
+        if r is None:
+            panne = True
+        else:
+            bons = [a for a in r.get("artists", []) if a.get("score") == 100 and norm(a.get("name")) == norm(nom)]
+            if len(bons) == 1:
+                fiche = _mb_fiche(bons[0])
+    if panne and not fiche:
+        return c if c and c.get("mbid") else None   # rien conclu, rien écrit : retenté au prochain passage
+    cache[cle] = {**(fiche or {"mbid": None, "nom": nom, "type": None, "fin": None}), "verifie": datetime.date.today().isoformat()}
+    ecrire_json(CACHE / "musicbrainz.json", cache)
+    return fiche and cache[cle]
+
+
+def _date_mb(d, fin_de_periode):
+    """'AAAA' / 'AAAA-MM' / 'AAAA-MM-JJ' -> date (jour le plus tardif possible si fin_de_periode, sinon le plus tôt)."""
+    p = [int(x) for x in re.findall(r"\d+", d or "")][:3]
+    if not p:
+        return None
+    try:
+        if len(p) == 3:
+            return datetime.date(*p)
+        if len(p) == 2:
+            m = datetime.date(p[0], p[1], 1)
+            return (datetime.date(p[0] + (p[1] == 12), p[1] % 12 + 1, 1) - datetime.timedelta(days=1)) if fin_de_periode else m
+        return datetime.date(p[0], 12, 31) if fin_de_periode else datetime.date(p[0], 1, 1)
+    except ValueError:
+        return None
+
+
+def reformes():
+    """Noms normalisés de sorties-reformes.txt (un par ligne, # = commentaire) : jamais traités comme séparés ou disparus."""
+    if not REFORMES.exists():
+        return set()
+    return {norm(l.split("#")[0]) for l in REFORMES.read_text().splitlines() if l.split("#")[0].strip()}
+
+
+def motif_archives(spids, nom, date_sortie):
+    """« archives (artiste disparu le AAAA-MM-JJ) » / « archives (groupe séparé en AAAA) » si l'artiste a une fin de vie connue
+    plus de MB_DELAI mois avant la sortie ; sinon None (vivant, fin inconnue, absent de MusicBrainz, sortie posthume récente)."""
+    if norm(nom) in reformes():
+        return None
+    f = musicbrainz(spids, nom)
+    if not f or not f.get("fin"):
+        return None
+    fin, sortie = _date_mb(f["fin"], True), _date_mb(date_sortie if isinstance(date_sortie, str) else date_sortie.isoformat(), False)
+    if not fin or not sortie or (sortie - fin).days <= MB_DELAI * 30.44:
+        return None
+    return (f"archives (artiste disparu le {f['fin']})" if f.get("type") == "Person"
+            else f"archives (groupe séparé en {f['fin'][:4]})")
 
 
 # ---------------------------------------------------------------- Deezer (API publique, ~50 requêtes / 5 s)
@@ -443,6 +576,17 @@ def main():
     print(f"[2] artistes : {len(suivis)} suivis, {len(enr)} d'albums enregistrés, {len(likes3)} à ≥ {MIN_LIKES} likes "
           f"({len(likes)} likes), {len(top)} du top stats.fm → {len(ids_sp)}", flush=True)
 
+    spid_de = {}   # nom -> id Spotify (le top stats.fm d'abord) : sert à interroger MusicBrainz
+    for i in list(top) + sorted(ids_sp - set(top)):
+        spid_de.setdefault(noms[i], i)
+
+    def archives(nom, date):
+        """Motif « archives (artiste disparu / groupe séparé) » d'après MusicBrainz, ou None. Appelé au plus tard (après les filtres gratuits)."""
+        i = spid_de.get(nom)
+        if not i:
+            return None
+        return motif_archives([i] + sorted(top_ids.get(i, set()) - {i}), nom, date)
+
     exclus_playlist = set()
     for el in (sp.pages(f"playlists/{EXCLU_PID}/items?limit=100") if EXCLU_PID else []):
         for ar in (sp.titre_de(el) or {}).get("artists", []):
@@ -566,6 +710,9 @@ def main():
             ecarter(a, nom, "live (titres)"); continue
         if RE_ENFANT.search(" ".join(titres[:6])):
             ecarter(a, nom, "enfants (titres)"); continue
+        m = archives(nom, a["release_date"])
+        if m:
+            ecarter(a, nom, m); continue
         titres_alb[a["id"]] = titres
         retenus.append((a, nom, n_titres))
 
@@ -742,6 +889,16 @@ def main():
             prevus[(n, bt)] = c
         finals.append(c)
 
+    # 4b-3bis. Artiste disparu / groupe séparé (MusicBrainz) : seulement pour les titres encore retenus
+    gardes_f = []
+    for c in finals:
+        m = archives(c["nom"], c["date"])
+        if m:
+            ecarter2(c["date"].isoformat(), c["nom"], c["titre"], m, c["bloc"])
+        else:
+            gardes_f.append(c)
+    finals = gardes_f
+
     # 4b-4. Rapprochement Spotify (lecture seule), par ISRC puis artiste + titre
     sp_cache = lire_json(CACHE / "spotify-isrc.json", {})
     for c in finals:
@@ -824,7 +981,7 @@ def main():
     print(f"\n=== Top 100 : {len(introuvables2)} titre(s) sans équivalent Spotify ===")
     for d_, n_, t_, por, m_ in sorted(introuvables2, reverse=True):
         print(f"  ? {d_}  {n_} — {t_} (porteur : {por}) : {m_}")
-    print(f"\nAppels Deezer : {DZ_APPELS[0]}   Appels Spotify : {SP_APPELS[0]}")
+    print(f"\nAppels Deezer : {DZ_APPELS[0]}   Appels Spotify : {SP_APPELS[0]}   Appels MusicBrainz : {MB_APPELS[0]}")
 
     sortants = sorted({n for _, n in perimes})
     print(f"\n=== {len(sortants)} album(s) de plus de 6 mois à retirer ===")
@@ -901,13 +1058,35 @@ def main():
     print(f"Écrit : {n_ajouts} ajout(s) dans la playlist.")
 
 
-def ranger(ecrire=True):
+def ranger(ecrire=True, archives=False):
     """Remet la playlist en ordre : date de sortie décroissante, ordre des pistes de l'album conservé,
     et un seul exemplaire de chaque titre (artiste principal, titre de base). En cas de doublon, on garde la version
     d'un album plutôt que celle d'un single, puis la plus ancienne : une édition augmentée (Rolling Stones « Foreign
     Tongues, Loose Lips », trilogie d'Ellie Goulding) ne garde que ses titres nouveaux. Réécrit la playlist d'un bloc
-    seulement si quelque chose change ; copie de l'ordre d'avant dans .cache/sorties/avant-rangement.json."""
+    seulement si quelque chose change ; copie de l'ordre d'avant dans .cache/sorties/avant-rangement.json.
+    `archives` (--archives, avec --ranger seulement) : retire aussi les titres d'un artiste disparu / d'un groupe séparé
+    (MusicBrainz, même règle que le tri : fin plus de 12 mois avant la sortie) et les note écartés dans l'état. Jamais
+    appelé par le passage hebdomadaire : ce qui est ajouté à la main reste respecté."""
     items = [t for t in (sp.titre_de(el) for el in sp.pages(f"playlists/{PID}/items?limit=100")) if t and t.get("uri")]
+    avant = [t["uri"] for t in items]
+    if archives:
+        etat = lire_json(ETAT, {"dernier_passage": None, "albums": {}})
+        motifs, restants = {}, []
+        for t in items:
+            a0 = (t.get("artists") or [{}])[0]
+            m = motif_archives(a0["id"], a0["name"], t["album"].get("release_date") or "") if a0.get("id") else None
+            if m:
+                motifs[t["uri"]] = m
+                etat["albums"][f"sp:{t['id']}"] = {"statut": f"écarté : {m}", "nom": t["name"], "date": t["album"].get("release_date"),
+                                                   "artiste": a0["name"], "album": t["album"]["name"]}
+                print(f"  × {a0['name']} — {t['name']} (« {t['album']['name']} », {t['album'].get('release_date')}) : {m}", flush=True)
+            else:
+                restants.append(t)
+        print(f"Archives : {len(motifs)} titre(s) d'artistes disparus / groupes séparés à retirer sur {len(items)} "
+              f"({MB_APPELS[0]} appels MusicBrainz)", flush=True)
+        items = restants
+        if ecrire:
+            ecrire_json(ETAT, etat)
     garde = {}
     for i, t in enumerate(items):
         cle = (norm(t["artists"][0]["name"]) if t.get("artists") else "", base(t["name"]))
@@ -927,7 +1106,6 @@ def ranger(ecrire=True):
     ordre.sort(key=lambda x: (-int(re.sub(r"\D", "", (x[1]["album"].get("release_date") or "0").ljust(10, "0")[:10]) or 0),
                               x[1]["album"].get("id") or "", x[1].get("disc_number", 1), x[1].get("track_number", 0), x[0]))
     uris = [t["uri"] for _, t in ordre]
-    avant = [t["uri"] for t in items]
     n_doublons = len(items) - len(uris)
     print(f"Rangement : {len(items)} titres, {n_doublons} doublon(s) retiré(s), "
           f"{'ordre déjà bon' if uris == avant else 'ordre corrigé'}", flush=True)
@@ -942,7 +1120,7 @@ def ranger(ecrire=True):
 if __name__ == "__main__":
     try:
         if ARGS.ranger:
-            ranger(ECRIRE)
+            ranger(ECRIRE, ARGS.archives)
             sys.exit(0)
         main()
         if ECRIRE:
