@@ -7,8 +7,12 @@ Chaque passage (prévu une fois par semaine) :
   - retire les albums sortis il y a plus de 6 mois ;
   - range la playlist à la fin (avec --ecrire) : date de sortie décroissante, un seul exemplaire de chaque titre.
 
-Artistes : suivis sur Spotify, artistes des albums enregistrés, artistes à au moins 3 titres aimés, et (facultatif) le
-top 200 d'un profil stats.fm. Pour la plupart : albums seulement, ni rééditions, ni lives, ni compilations, ni BO, ni
+Artistes : suivis sur Spotify, artistes des albums enregistrés, artistes dont les titres aimés pèsent assez, et (facultatif)
+le top 200 d'un profil stats.fm. Un titre aimé pèse la moitié d'un titre aimé aujourd'hui tous les 2 ans, le double s'il fait
+partie d'un album dont tu as aimé au moins 2 titres dans les 2 ans de sa sortie ; un artiste entre par ses titres aimés quand la
+somme des poids atteint 2. Un artiste du top stats.fm sans aucun stream sur les 24 derniers mois sort de la liste (sauf s'il est
+suivi et qu'un de ses titres est aimé) : le top se recomplète avec les suivants. Poids et streams sont calculés une fois et
+gardés dans .cache/sorties/poids-artistes.json (recalcul au bout de 28 jours ou quand tes titres aimés changent). Pour la plupart : albums seulement, ni rééditions, ni lives, ni compilations, ni BO, ni
 musique pour enfants, ni artistes exclus. Pour les 100 premiers du top stats.fm (réglable), s'ajoutent leurs singles,
 leurs EP et leurs featurings (y compris le seul titre d'un feat sur l'album d'un autre artiste), rapprochés de Spotify
 par ISRC et protégés des homonymes par l'identifiant Spotify de l'artiste. Les prises d'archives (take N, work tape,
@@ -32,6 +36,7 @@ Usage : python3 sorties.py                        # essai à blanc : liste ce qu
         python3 sorties.py --ecrire               # ajoute, retire et range pour de vrai
         python3 sorties.py --ranger --ecrire      # range seulement la playlist (sans --ecrire : essai à blanc)
         python3 sorties.py --ranger --archives    # retire aussi de la playlist les titres d'artistes disparus (avec --ecrire : pour de vrai)
+        python3 sorties.py --ranger --poids       # retire les albums ajoutés par le script dont l'artiste n'est plus dans la liste (avec --ecrire : pour de vrai)
         python3 sorties.py --depuis AAAA-MM-JJ    # autre début de fenêtre (par défaut : 183 jours)
 Réglages (variables d'environnement, `.env` à côté du script, ou arguments : voir --help) :
 SORTIES_PLAYLIST, SORTIES_EXCLUSION_PLAYLIST, STATSFM_USER, STATSFM_TOP_PRIORITE, DEPUIS.
@@ -49,7 +54,8 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections import Counter
+import hashlib
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import env
@@ -74,6 +80,8 @@ def _arguments():
                    help="range seulement la playlist (date décroissante, titres uniques) sans chercher de sorties")
     p.add_argument("--archives", action="store_true",
                    help="avec --ranger : retire aussi les titres d'artistes disparus ou de groupes séparés (MusicBrainz)")
+    p.add_argument("--poids", action="store_true",
+                   help="avec --ranger : retire les sorties ajoutées par le script dont l'artiste n'est plus dans la liste (titres aimés pondérés, top en sommeil)")
     p.add_argument("--ecrire", action="store_true", help="ajoute, retire et range pour de vrai (sinon : essai à blanc)")
     a = p.parse_args()
     for nom in ("playlist", "exclusion"):
@@ -101,8 +109,16 @@ EXCLU_PID = ARGS.exclusion
 ETAT = HERE / ".sorties-etat.json"
 CACHE = HERE / ".cache" / "sorties"
 EXCLUSIONS = HERE / "sorties-exclusions.txt"
+GARDES = HERE / "sorties-gardes.txt"   # artistes jamais retirés pour sommeil (facultatif : un nom par ligne)
+POIDS = CACHE / "poids-artistes.json"   # poids et streams 24 mois par artiste : ne part jamais dans le dépôt public
 REFORMES = HERE / "sorties-reformes.txt"   # artistes que MusicBrainz porte encore comme séparés / disparus à tort (reformation non enregistrée)
-MIN_LIKES = 3
+DEMI_VIE_LIKES = 2      # ans : un like de cet âge pèse la moitié d'un like d'aujourd'hui
+BONUS_ALBUM = 1         # like d'un album à ≥ 2 likes de l'artiste, dans les 2 ans de sa sortie : poids × (1 + BONUS_ALBUM)
+FENETRE_BONUS = 730     # jours après la sortie de l'album où le bonus s'applique
+SEUIL_LIKES = 2.0       # somme des poids à atteindre pour entrer par les likes
+SOMMEIL_JOURS = 1095    # un artiste du top 100 sans stream sur ces derniers jours (36 mois) sort de la liste
+POIDS_VALIDITE = 28     # jours : au-delà, poids et streams sont recalculés (sinon relus tels quels)
+FORMAT_LIKES = 2        # cache des likes : [id titre, artistes, added_at, id album, date de l'album] ; ancien format = relecture complète
 MIN_TITRES = 7          # en dessous : EP (Stoned Jesus, 7 titres, était gardé)
 ECART_REEDITION = 90    # jours : une édition « deluxe » sortie plus de 90 j après l'originale = réédition
 RECENT = 21             # jours : une sortie plus récente peut ne pas être encore indexée par Spotify (retentée au passage suivant)
@@ -406,10 +422,12 @@ def fiche_titre(i):
 
 # ---------------------------------------------------------------- Listes Spotify de l'utilisateur (en cache)
 def likes_spotify():
-    """[(track_id, [(artist_id, nom)…])]. Relecture partielle (jusqu'au premier like connu), complète tous les 28 j."""
+    """[[id titre, [[id artiste, nom]…], added_at, id album, date de l'album]]. Relecture partielle (jusqu'au premier like connu),
+    complète tous les 28 j, et d'office si le cache est dans l'ancien format (sans dates)."""
     p = CACHE / "likes.json"
     c = lire_json(p, {"complet": None, "titres": []})
-    complet = not c["complet"] or (datetime.date.today() - datetime.date.fromisoformat(c["complet"])).days > LIKES_COMPLET
+    complet = (c.get("format") != FORMAT_LIKES or not c["complet"]
+               or (datetime.date.today() - datetime.date.fromisoformat(c["complet"])).days > LIKES_COMPLET)
     connus = {t[0] for t in c["titres"]}
     nouveaux, url = [], "me/tracks?limit=50"
     while url:
@@ -422,14 +440,110 @@ def likes_spotify():
             if not complet and t["id"] in connus:
                 stop = True
                 break
-            nouveaux.append([t["id"], [[a["id"], a["name"]] for a in t.get("artists", []) if a.get("id")]])
+            al = t.get("album") or {}
+            nouveaux.append([t["id"], [[a["id"], a["name"]] for a in t.get("artists", []) if a.get("id")],
+                             el.get("added_at"), al.get("id"), al.get("release_date")])
         url = None if stop else d.get("next")
     if complet:
-        c = {"complet": datetime.date.today().isoformat(), "titres": nouveaux}
+        c = {"format": FORMAT_LIKES, "complet": datetime.date.today().isoformat(), "titres": nouveaux}
     else:
         c["titres"] = nouveaux + c["titres"]
     ecrire_json(p, c)
     return c["titres"]
+
+
+# ---------------------------------------------------------------- Poids des artistes (likes pondérés, streams 24 mois)
+def score_likes(likes, as_of, demi_vie=DEMI_VIE_LIKES, bonus=BONUS_ALBUM):
+    """likes : [(date du like, id album, date de sortie de l'album)] d'UN artiste. Rend (somme des poids, id du meilleur album,
+    poids de cet album). Poids d'un like : 0.5 ** (âge en années / demi_vie), × (1 + bonus) si l'album compte ≥ 2 likes de
+    l'artiste et que le like date de moins de FENETRE_BONUS jours après la sortie de l'album (7 jours de tolérance avant)."""
+    par_album = Counter(a for _, a, _ in likes)
+    tot, parts = 0.0, defaultdict(float)
+    for d, a, rel in likes:
+        w = 0.5 ** (max((as_of - d).days, 0) / 365.25 / demi_vie)
+        if bonus and par_album[a] >= 2 and rel and -7 <= (d - rel).days <= FENETRE_BONUS:
+            w *= 1 + bonus
+        tot += w
+        parts[a] += w
+    meil = max(parts.items(), key=lambda kv: kv[1]) if parts else (None, 0.0)
+    return tot, meil[0], meil[1]
+
+
+def likes_par_artiste(likes, as_of):
+    """{id artiste: [(date du like, id album, sortie de l'album)]} d'après le cache des likes."""
+    out = defaultdict(list)
+    for el in likes:
+        d = jour((el[2] or "")[:10])
+        if not d or d > as_of:
+            continue
+        rel = jour(el[4]) if el[4] else None
+        for i, _ in el[1]:
+            out[i].append((d, el[3], rel))
+    return out
+
+
+SF_APPELS = [0]
+
+
+def statsfm_24_mois(aujourdhui):
+    """{id Spotify: streams sur les SOMMEIL_JOURS derniers jours} (stats.fm, pagination par 500 jusqu'au bout) ; le plus grand
+    nombre de streams quand un artiste a plusieurs ids Spotify, retrouvé ensuite par n'importe lequel."""
+    fin = int(time.time() * 1000)
+    debut = fin - SOMMEIL_JOURS * 86400 * 1000
+    out, off = {}, 0
+    while True:
+        SF_APPELS[0] += 1
+        with urllib.request.urlopen(urllib.request.Request(
+                f"https://api.stats.fm/api/v1/users/{USER_STATSFM}/top/artists?after={debut}&before={fin}&limit=500&offset={off}",
+                headers={"User-Agent": "sorties/1.0"}), timeout=30) as r:
+            items = json.loads(r.read()).get("items", [])
+        for it in items:
+            for i in it["artist"].get("externalIds", {}).get("spotify", []) or []:
+                out[i] = max(out.get(i, 0), it["streams"])
+        if len(items) < 500:
+            return out
+        off += 500
+        time.sleep(0.3)
+
+
+def poids_cache(likes, aujourdhui):
+    """Poids de likes par artiste et streams 24 mois, calculés une fois puis relus tels quels (POIDS). Recalcul seulement si le
+    fichier a plus de POIDS_VALIDITE jours, si le modèle a changé ou si les likes ont changé depuis ; les streams ne sont
+    relus sur stats.fm qu'au bout de POIDS_VALIDITE jours. Rend (contenu, recalculé ?)."""
+    sig = hashlib.sha1(",".join(sorted(t[0] for t in likes)).encode()).hexdigest()[:16]
+    modele = {"demi_vie_ans": DEMI_VIE_LIKES, "bonus_album": BONUS_ALBUM, "fenetre_bonus_jours": FENETRE_BONUS,
+              "sommeil_jours": SOMMEIL_JOURS}
+    c = lire_json(POIDS, {})
+    age = (aujourdhui - datetime.date.fromisoformat(c["calcule"])).days if c.get("calcule") else None
+    perime = age is None or age > POIDS_VALIDITE or c.get("modele") != modele
+    if not perime and c.get("likes_sig") == sig:
+        return c, False
+    streams = c.get("streams_24m", {}) if not perime else None
+    if streams is None and USER_STATSFM:
+        streams = statsfm_24_mois(aujourdhui)
+    par_artiste = likes_par_artiste(likes, aujourdhui)
+    return {"calcule": aujourdhui.isoformat() if perime else c["calcule"], "poids_le": aujourdhui.isoformat(),
+            "likes_sig": sig, "modele": modele, "streams_24m": streams or {},
+            "poids": {i: round(score_likes(l, aujourdhui)[0], 4) for i, l in par_artiste.items()},
+            "likes_bruts": {i: len(l) for i, l in par_artiste.items()}}, True
+
+
+def en_sommeil(top, top_ids, noirs, streams, suivis, compte, gardes_noms=frozenset()):
+    """Parmi les TOP_PRIORITE premiers du top (après liste noire), ceux sans aucun stream sur SOMMEIL_JOURS jours :
+    ([(id, nom) retirés], [(id, nom) gardés car suivis ET au moins un like, ou listés dans GARDES]). Les artistes qui remontent pour recompléter le top
+    sont testés aussi, jusqu'à TOP_PRIORITE artistes gardés."""
+    retires, gardes, places = [], [], 0
+    for i, n in [(i, n) for i, n in top.items() if norm(n) not in noirs]:
+        if places >= TOP_PRIORITE:
+            break
+        ids = top_ids.get(i, {i}) | {i}
+        if max(streams.get(x, 0) for x in ids) == 0:
+            if norm(n) not in gardes_noms and not (any(x in suivis for x in ids) and sum(compte.get(x, 0) for x in ids) >= 1):
+                retires.append((i, n))
+                continue
+            gardes.append((i, n))
+        places += 1
+    return retires, gardes
 
 
 def liste_en_cache(nom, chemin, cle=None):
@@ -512,6 +626,66 @@ def spotify_titre(cache, isrc, titre, nom, spids, date, fen_debut):
     return None, ("Spotify ne l'a que dans une sortie plus ancienne que la fenêtre" if vus_ailleurs else None)
 
 
+def liste_des_artistes():
+    """La liste des artistes (suivis ∪ albums enregistrés ∪ likes pondérés ∪ top 200 stats.fm), moins les artistes du top 100
+    en sommeil. Rend un dict : suivis, enr, likes, noms, top, top_ids, ids_sp, noirs, likes_in, sommeil (retirés, gardés)."""
+    aujourdhui = datetime.date.today()
+    suivis = {a["id"]: a["name"] for a in liste_en_cache("suivis", "me/following?type=artist&limit=50", cle="artists")}
+    albums_enr = liste_en_cache("albums", "me/albums?limit=50")
+    enr = {ar["id"]: ar["name"] for el in albums_enr for ar in el["album"]["artists"]}
+    likes = likes_spotify()
+    compte, noms = Counter(), {}
+    for el in likes:
+        for i, n in el[1]:
+            compte[i] += 1
+            noms[i] = n
+    top, top_ids = {}, {}   # id Spotify (le 1er) -> nom ; -> tous les ids Spotify de stats.fm pour cet artiste (le 1er est parfois un profil fantôme)
+    if USER_STATSFM:
+        for off in range(0, TOP_STATSFM, 50):
+            SF_APPELS[0] += 1
+            with urllib.request.urlopen(urllib.request.Request(
+                    f"https://api.stats.fm/api/v1/users/{USER_STATSFM}/top/artists?range=lifetime&limit=50&offset={off}",
+                    headers={"User-Agent": "sorties/1.0"}), timeout=30) as r:
+                for it in json.loads(r.read()).get("items", []):
+                    tous = it["artist"].get("externalIds", {}).get("spotify", [])
+                    for i in tous[:1]:
+                        top[i] = it["artist"]["name"]
+                        top_ids[i] = set(tous)
+    noms.update(top)
+    noms.update(enr)
+    noms.update(suivis)
+    noirs = {norm(l.split("#")[0]) for l in (EXCLUSIONS.read_text().splitlines() if EXCLUSIONS.exists() else [])
+             if l.split("#")[0].strip()}
+    # Poids des likes et streams 24 mois : calculés une fois (POIDS), relus tels quels tant que rien n'a changé
+    poids, recalcule = poids_cache(likes, aujourdhui)
+    likes_in = {i for i, w in poids["poids"].items() if w >= SEUIL_LIKES}
+    gardes_noms = {norm(l.split("#")[0]) for l in (GARDES.read_text().splitlines() if GARDES.exists() else []) if l.split("#")[0].strip()}
+    retires, gardes = en_sommeil(top, top_ids, noirs, poids["streams_24m"], suivis, compte, gardes_noms) if top else ([], [])
+    if recalcule:
+        top_rang = {i: r for r, i in enumerate(top, 1)}
+        s24 = lambda i: max([poids["streams_24m"].get(x, 0) for x in top_ids.get(i, {i}) | {i}])
+        poids["artistes"] = {i: {"nom": noms.get(i), "likes_bruts": poids["likes_bruts"].get(i, 0), "poids": poids["poids"].get(i, 0.0),
+                                 "entre_par_likes": i in likes_in, "rang_top": top_rang.get(i),
+                                 "streams_24m": s24(i) if i in top else poids["streams_24m"].get(i, 0)}
+                             for i in set(poids["poids"]) | set(top)}
+        poids["sommeil"] = {"retires": [n for _, n in retires], "gardes_suivis_et_likes": [n for _, n in gardes]}
+        ecrire_json(POIDS, poids)
+    sortis = set()   # tous les ids (et homonymes exacts) des artistes en sommeil : retirés de toutes les sources
+    for i, n in retires:
+        sortis |= top_ids.get(i, set()) | {i} | {x for x, nm in noms.items() if norm(nm) == norm(n)}
+        top.pop(i, None)
+        top_ids.pop(i, None)
+    ids_sp = (set(suivis) | set(enr) | likes_in | set(top)) - sortis
+    print(f"[2] artistes : {len(suivis)} suivis, {len(enr)} d'albums enregistrés, {len(likes_in)} par likes pondérés "
+          f"(seuil {SEUIL_LIKES}, {len(likes)} likes), {len(top)} du top stats.fm → {len(ids_sp)}", flush=True)
+    print(f"[2] top {TOP_PRIORITE} en sommeil (0 stream sur {SOMMEIL_JOURS // 30} mois) : {len(retires)} retiré(s) : "
+          f"{', '.join(n for _, n in retires) or 'aucun'} ; gardés (suivis et likés, ou dans sorties-gardes.txt) : "
+          f"{', '.join(n for _, n in gardes) or 'aucun'}"
+          f"{'' if recalcule else ' [poids relus du cache]'}", flush=True)
+    return {"suivis": suivis, "enr": enr, "likes": likes, "noms": noms, "top": top, "top_ids": top_ids, "ids_sp": ids_sp,
+            "noirs": noirs, "likes_in": likes_in, "sommeil": (retires, gardes)}
+
+
 def main():
     etat = lire_json(ETAT, {"dernier_passage": None, "albums": {}})
     vus = etat["albums"]
@@ -547,34 +721,10 @@ def main():
     present_uris = {e["uri"] for e in entrees}
     print(f"[1] playlist : {len(set(present.values()))} albums présents, {len(entrees)} titres", flush=True)
 
-    # 2. Artistes : suivis ∪ albums enregistrés ∪ ≥ 3 likes (mêmes réglages que Spotify Release List)
-    suivis = {a["id"]: a["name"] for a in liste_en_cache("suivis", "me/following?type=artist&limit=50", cle="artists")}
-    albums_enr = liste_en_cache("albums", "me/albums?limit=50")
-    enr = {ar["id"]: ar["name"] for el in albums_enr for ar in el["album"]["artists"]}
-    likes = likes_spotify()
-    compte, noms = Counter(), {}
-    for _, ars in likes:
-        for i, n in ars:
-            compte[i] += 1
-            noms[i] = n
-    likes3 = {i for i, n in compte.items() if n >= MIN_LIKES}
-    top, top_ids = {}, {}   # id Spotify (le 1er) -> nom ; -> tous les ids Spotify de stats.fm pour cet artiste (le 1er est parfois un profil fantôme)
-    if USER_STATSFM:
-        for off in range(0, TOP_STATSFM, 50):
-            with urllib.request.urlopen(urllib.request.Request(
-                    f"https://api.stats.fm/api/v1/users/{USER_STATSFM}/top/artists?range=lifetime&limit=50&offset={off}",
-                    headers={"User-Agent": "sorties/1.0"}), timeout=30) as r:
-                for it in json.loads(r.read()).get("items", []):
-                    tous = it["artist"].get("externalIds", {}).get("spotify", [])
-                    for i in tous[:1]:
-                        top[i] = it["artist"]["name"]
-                        top_ids[i] = set(tous)
-    noms.update(top)
-    noms.update(enr)
-    noms.update(suivis)
-    ids_sp = set(suivis) | set(enr) | likes3 | set(top)
-    print(f"[2] artistes : {len(suivis)} suivis, {len(enr)} d'albums enregistrés, {len(likes3)} à ≥ {MIN_LIKES} likes "
-          f"({len(likes)} likes), {len(top)} du top stats.fm → {len(ids_sp)}", flush=True)
+    # 2. Artistes : suivis ∪ albums enregistrés ∪ likes pondérés ∪ top 200 stats.fm, moins le top 100 en sommeil
+    A = liste_des_artistes()
+    suivis, enr, likes, noms, top, top_ids, ids_sp, noirs = (A[k] for k in (
+        "suivis", "enr", "likes", "noms", "top", "top_ids", "ids_sp", "noirs"))
 
     spid_de = {}   # nom -> id Spotify (le top stats.fm d'abord) : sert à interroger MusicBrainz
     for i in list(top) + sorted(ids_sp - set(top)):
@@ -591,8 +741,6 @@ def main():
     for el in (sp.pages(f"playlists/{EXCLU_PID}/items?limit=100") if EXCLU_PID else []):
         for ar in (sp.titre_de(el) or {}).get("artists", []):
             exclus_playlist.add(norm(ar["name"]))
-    noirs = {norm(l.split("#")[0]) for l in (EXCLUSIONS.read_text().splitlines() if EXCLUSIONS.exists() else [])
-             if l.split("#")[0].strip()}
     print(f"[2] exclusions : {len(exclus_playlist)} artistes de la playlist d'exclusion, {len(noirs)} dans {EXCLUSIONS.name}", flush=True)
     # Top prioritaire : seule la liste noire retire un artiste de la liste (un artiste très écouté peut avoir un titre dans
     # la playlist d'exclusion). Pour lui, la playlist d'exclusion ne vaut pas pour lui-même.
@@ -981,7 +1129,8 @@ def main():
     print(f"\n=== Top 100 : {len(introuvables2)} titre(s) sans équivalent Spotify ===")
     for d_, n_, t_, por, m_ in sorted(introuvables2, reverse=True):
         print(f"  ? {d_}  {n_} — {t_} (porteur : {por}) : {m_}")
-    print(f"\nAppels Deezer : {DZ_APPELS[0]}   Appels Spotify : {SP_APPELS[0]}   Appels MusicBrainz : {MB_APPELS[0]}")
+    print(f"\nAppels Deezer : {DZ_APPELS[0]}   Appels Spotify : {SP_APPELS[0]}   Appels stats.fm : {SF_APPELS[0]}   "
+          f"Appels MusicBrainz : {MB_APPELS[0]}")
 
     sortants = sorted({n for _, n in perimes})
     print(f"\n=== {len(sortants)} album(s) de plus de 6 mois à retirer ===")
@@ -1058,7 +1207,7 @@ def main():
     print(f"Écrit : {n_ajouts} ajout(s) dans la playlist.")
 
 
-def ranger(ecrire=True, archives=False):
+def ranger(ecrire=True, archives=False, poids=False):
     """Remet la playlist en ordre : date de sortie décroissante, ordre des pistes de l'album conservé,
     et un seul exemplaire de chaque titre (artiste principal, titre de base). En cas de doublon, on garde la version
     d'un album plutôt que celle d'un single, puis la plus ancienne : une édition augmentée (Rolling Stones « Foreign
@@ -1066,9 +1215,53 @@ def ranger(ecrire=True, archives=False):
     seulement si quelque chose change ; copie de l'ordre d'avant dans .cache/sorties/avant-rangement.json.
     `archives` (--archives, avec --ranger seulement) : retire aussi les titres d'un artiste disparu / d'un groupe séparé
     (MusicBrainz, même règle que le tri : fin plus de 12 mois avant la sortie) et les note écartés dans l'état. Jamais
-    appelé par le passage hebdomadaire : ce qui est ajouté à la main reste respecté."""
+    appelé par le passage hebdomadaire : ce qui est ajouté à la main reste respecté.
+    `poids` (--poids, avec --ranger seulement) : retire les titres ajoutés par le script (albums notés « ajouté le … » dans l'état,
+    singles et feats du top 100) dont l'artiste porteur ne fait plus partie de la liste (likes pondérés, top 100 en sommeil).
+    Ne touche jamais à un titre absent de l'état (ajouté à la main). Avec `ecrire`, les entrées d'état de ces albums sont
+    supprimées (copie dans .cache/sorties/avant-poids-etat.json) : rien n'est noté « écarté », un artiste qui remonte revient."""
     items = [t for t in (sp.titre_de(el) for el in sp.pages(f"playlists/{PID}/items?limit=100")) if t and t.get("uri")]
     avant = [t["uri"] for t in items]
+    if poids:
+        A = liste_des_artistes()
+        ids_sp, noms_liste = A["ids_sp"], {norm(A["noms"][i]) for i in A["ids_sp"]}
+        etat = lire_json(ETAT, {"dernier_passage": None, "albums": {}})
+        ajoutes = {k: v for k, v in etat["albums"].items() if v["statut"].startswith("ajouté")}
+        par_album = {v["spotify"]: (k, v) for k, v in ajoutes.items() if v.get("spotify")}
+        blocs = defaultdict(list)   # artiste porteur normalisé -> [(clé d'état, entrée)] : singles, EP et feats du top 100
+        for k, v in ajoutes.items():
+            if v.get("top100") and not v.get("spotify"):
+                blocs[norm(v["artiste"])].append((k, v))
+        restants, retires, cles = [], defaultdict(list), set()
+        for t in items:
+            ids_t = {a["id"] for a in t["artists"]}
+            ids_alb = {a["id"] for a in t["album"]["artists"]}
+            noms_t = {norm(a["name"]) for a in t["artists"]}
+            lien = par_album.get(t["album"]["id"])   # album ajouté par le script
+            if lien:
+                ok = bool((ids_alb | ids_t) & ids_sp) or norm(lien[1]["artiste"]) in noms_liste
+                reference = [lien]
+            else:   # titre d'un bloc du top 100 : l'artiste porteur de l'état crédité sur le titre, et même album ou même titre
+                reference = [(k, v) for n in noms_t for k, v in blocs.get(n, [])
+                             if base(v["nom"]) in (base(t["album"]["name"]), base(t["name"]))]
+                ok = not reference or bool(ids_t & ids_sp) or any(norm(v["artiste"]) in noms_liste for _, v in reference)
+            if ok:
+                restants.append(t)
+            else:
+                retires[t["album"]["id"]].append(t)
+                cles |= {k for k, _ in reference}
+        print(f"Poids : {len(items) - len(restants)} titre(s) de {len(retires)} album(s) / sortie(s) dont l'artiste porteur n'est plus "
+              f"dans la liste ({len(A['ids_sp'])} artistes)", flush=True)
+        for ts in sorted(retires.values(), key=lambda ts: ts[0]["album"].get("release_date") or "", reverse=True):
+            t0 = ts[0]
+            print(f"  × {', '.join(a['name'] for a in t0['album']['artists'])} — {t0['album']['name']} "
+                  f"({t0['album'].get('release_date')}, {len(ts)} titre(s), {t0['album'].get('album_type')})", flush=True)
+        items = restants
+        if ecrire and cles:
+            ecrire_json(CACHE / "avant-poids-etat.json", etat)
+            for k in cles:
+                etat["albums"].pop(k, None)
+            ecrire_json(ETAT, etat)
     if archives:
         etat = lire_json(ETAT, {"dernier_passage": None, "albums": {}})
         motifs, restants = {}, []
@@ -1120,7 +1313,8 @@ def ranger(ecrire=True, archives=False):
 if __name__ == "__main__":
     try:
         if ARGS.ranger:
-            ranger(ECRIRE, ARGS.archives)
+            ranger(ECRIRE, ARGS.archives, ARGS.poids)
+            print(f"Appels Spotify : {SP_APPELS[0]}   Appels stats.fm : {SF_APPELS[0]}   Appels MusicBrainz : {MB_APPELS[0]}")
             sys.exit(0)
         main()
         if ECRIRE:

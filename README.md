@@ -29,10 +29,10 @@ Four sources, merged without duplicates:
 
 - the artists I follow on Spotify;
 - the artists of the albums saved in my library;
-- the artists of whom I liked at least 3 tracks;
+- the artists whose liked tracks weigh enough: a like loses half its weight every 2 years, and counts double when the album has at least 2 likes from that artist within 2 years of its release; an artist comes in at a total of 2;
 - my 200 most-played artists on [stats.fm](https://stats.fm), lifetime (optional: just give the username of a public profile).
 
-The first 100 of that stats.fm top (the number is a setting) get more than albums: their singles, their EPs and their features too, including the single track of a feature on another artist's album (never the whole album). Those releases are matched to Spotify by ISRC, and the Spotify ID of the top artist must be among the artists credited on the track, which protects against namesakes.
+The first 100 of that stats.fm top (the number is a setting) get more than albums: their singles, their EPs and their features too, including the single track of a feature on another artist's album (never the whole album). Those releases are matched to Spotify by ISRC, and the Spotify ID of the top artist must be among the artists credited on the track, which protects against namesakes. An artist of that top with no stream at all in the last 36 months drops out of the list (unless I follow them and have liked one of their tracks), and the top fills up with the next ones.
 
 ## What gets filtered out
 

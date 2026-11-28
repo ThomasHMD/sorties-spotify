@@ -29,10 +29,10 @@ Quatre sources, réunies sans doublon :
 
 - les artistes que je suis sur Spotify ;
 - les artistes des albums que j'ai enregistrés dans ma bibliothèque ;
-- les artistes dont j'ai aimé au moins 3 titres ;
+- les artistes dont les titres aimés pèsent assez : un like perd la moitié de son poids tous les 2 ans, et compte double si l'album a au moins 2 likes de cet artiste dans les 2 ans de sa sortie ; un artiste entre à une somme de 2 ;
 - mes 200 artistes les plus écoutés sur [stats.fm](https://stats.fm), depuis toujours (facultatif : il suffit d'indiquer un pseudo de profil public).
 
-Les 100 premiers de ce top stats.fm (le nombre est un réglage) ont plus que leurs albums : leurs singles, leurs EP et leurs featurings aussi, y compris le seul titre d'un feat sur l'album d'un autre artiste (jamais l'album entier). Ces sorties sont rapprochées de Spotify par ISRC, et l'identifiant Spotify de l'artiste du top doit figurer parmi les artistes crédités sur le titre, ce qui protège des homonymes.
+Les 100 premiers de ce top stats.fm (le nombre est un réglage) ont plus que leurs albums : leurs singles, leurs EP et leurs featurings aussi, y compris le seul titre d'un feat sur l'album d'un autre artiste (jamais l'album entier). Ces sorties sont rapprochées de Spotify par ISRC, et l'identifiant Spotify de l'artiste du top doit figurer parmi les artistes crédités sur le titre, ce qui protège des homonymes. Un artiste de ce top sans aucun stream sur les 36 derniers mois sort de la liste (sauf si je le suis et que j'ai aimé un de ses titres), et le top se recomplète avec les suivants.
 
 ## Ce qui est filtré
 
