@@ -19,7 +19,7 @@ One run, in order:
 3. Drops whatever does not qualify (see "What gets filtered out").
 4. Finds each kept release on Spotify and inserts its tracks at the place given by its release date, newest on top.
 5. Removes from the playlist the tracks of albums released more than 183 days ago.
-6. Tidies the playlist (write runs only): release date descending, album track order kept, and a single copy of each track. When the same track sits on a single and on an album, the album wins, then the oldest release. `python3 sorties.py --ranger --ecrire` does only this step.
+6. Tidies the playlist (write runs only): release date descending (on the same date, the latest addition first), album track order kept, and a single copy of each track. It only removes and moves tracks, never rewrites the playlist, so Spotify's "Date added" column stays accurate. When the same track sits on a single and on an album, the album wins, then the oldest release. `python3 sorties.py --ranger --ecrire` does only this step.
 
 What I add or remove by hand is respected: every album seen (added, dropped or already there) is recorded in a small state file, and an album I removed by hand never comes back. Without the `--ecrire` option ("write"), the script only does a dry run: it lists what it would add and what it would drop, without writing anything.
 

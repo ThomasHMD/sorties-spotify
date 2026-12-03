@@ -1207,12 +1207,43 @@ def main():
     print(f"Écrit : {n_ajouts} ajout(s) dans la playlist.")
 
 
+def deplacements(actuel, cible):
+    """Déplacements (range_start, insert_before, range_length) qui mènent de `actuel` à `cible` (mêmes URI, sans
+    répétition). Un titre déplacé garde sa date d'ajout dans Spotify, une playlist réécrite la perd."""
+    cur, coups = list(actuel), []
+    for i, uri in enumerate(cible):
+        if cur[i] == uri:
+            continue
+        j, n = cur.index(uri, i), 1
+        while n < 100 and j + n < len(cur) and cur[j + n] == cible[i + n]:
+            n += 1
+        cur[i:i] = [cur.pop(j) for _ in range(n)]
+        coups.append((j, i, n))
+    return coups
+
+
+def dates_ajout(items):
+    """Pour chaque titre, la date à laquelle le script l'a ajouté (état « ajouté le … »), "" si inconnue."""
+    ajoutes = [v for v in lire_json(ETAT, {"albums": {}})["albums"].values() if v["statut"].startswith("ajouté")]
+    quand = lambda v: v["statut"][len("ajouté le "):][:10]
+    par_album = {v["spotify"]: quand(v) for v in ajoutes if v.get("spotify")}
+    blocs = {(norm(v["artiste"]), base(v["nom"])): quand(v) for v in ajoutes if not v.get("spotify")}
+
+    def date(t):
+        if t["album"].get("id") in par_album:
+            return par_album[t["album"]["id"]]
+        return max((blocs.get((norm(a["name"]), base(n)), "") for a in t.get("artists") or []
+                    for n in (t["album"]["name"], t["name"])), default="")
+
+    return [date(t) for t in items]
+
+
 def ranger(ecrire=True, archives=False, poids=False):
     """Remet la playlist en ordre : date de sortie décroissante, ordre des pistes de l'album conservé,
     et un seul exemplaire de chaque titre (artiste principal, titre de base). En cas de doublon, on garde la version
     d'un album plutôt que celle d'un single, puis la plus ancienne : une édition augmentée (Rolling Stones « Foreign
-    Tongues, Loose Lips », trilogie d'Ellie Goulding) ne garde que ses titres nouveaux. Réécrit la playlist d'un bloc
-    seulement si quelque chose change ; copie de l'ordre d'avant dans .cache/sorties/avant-rangement.json.
+    Tongues, Loose Lips », trilogie d'Ellie Goulding) ne garde que ses titres nouveaux. À date de sortie égale,
+    le dernier ajouté passe en tête. N'agit que par retraits et déplacements : la date d'ajout Spotify est conservée ; copie de l'ordre d'avant dans .cache/sorties/avant-rangement.json.
     `archives` (--archives, avec --ranger seulement) : retire aussi les titres d'un artiste disparu / d'un groupe séparé
     (MusicBrainz, même règle que le tri : fin plus de 12 mois avant la sortie) et les note écartés dans l'état. Jamais
     appelé par le passage hebdomadaire : ce qui est ajouté à la main reste respecté.
@@ -1220,7 +1251,10 @@ def ranger(ecrire=True, archives=False, poids=False):
     singles et feats du top 100) dont l'artiste porteur ne fait plus partie de la liste (likes pondérés, top 100 en sommeil).
     Ne touche jamais à un titre absent de l'état (ajouté à la main). Avec `ecrire`, les entrées d'état de ces albums sont
     supprimées (copie dans .cache/sorties/avant-poids-etat.json) : rien n'est noté « écarté », un artiste qui remonte revient."""
-    items = [t for t in (sp.titre_de(el) for el in sp.pages(f"playlists/{PID}/items?limit=100")) if t and t.get("uri")]
+    items = [sp.titre_de(el) for el in sp.pages(f"playlists/{PID}/items?limit=100")]
+    if not all(t and t.get("uri") for t in items):
+        print("Rangement : sauté, un élément sans URI dans la playlist (positions non fiables)", flush=True)
+        return
     avant = [t["uri"] for t in items]
     if poids:
         A = liste_des_artistes()
@@ -1295,9 +1329,15 @@ def ranger(ecrire=True, archives=False, poids=False):
         if i in gardes and t["uri"] not in vus_uri:
             vus_uri.add(t["uri"])
             ordre.append((i, t))
-    # Tri stable : date décroissante, puis l'album groupé dans l'ordre de ses pistes
+    # Tri stable : date de sortie décroissante, puis dernier ajout d'abord, puis l'album groupé dans l'ordre de ses pistes
+    ajout = dates_ajout(items)
+    par_alb = {}   # une seule date par album, sinon un album partiellement connu de l'état serait coupé en deux
+    for t, d in zip(items, ajout):
+        par_alb[t["album"].get("id")] = max(d, par_alb.get(t["album"].get("id"), ""))
+    ajout = [par_alb[t["album"].get("id")] for t in items]
+    recent = {a: -rang for rang, a in enumerate(sorted(set(ajout)))}
     ordre.sort(key=lambda x: (-int(re.sub(r"\D", "", (x[1]["album"].get("release_date") or "0").ljust(10, "0")[:10]) or 0),
-                              x[1]["album"].get("id") or "", x[1].get("disc_number", 1), x[1].get("track_number", 0), x[0]))
+                              recent[ajout[x[0]]], x[1]["album"].get("id") or "", x[1].get("disc_number", 1), x[1].get("track_number", 0), x[0]))
     uris = [t["uri"] for _, t in ordre]
     n_doublons = len(items) - len(uris)
     print(f"Rangement : {len(items)} titres, {n_doublons} doublon(s) retiré(s), "
@@ -1305,9 +1345,20 @@ def ranger(ecrire=True, archives=False, poids=False):
     if uris == avant or not ecrire:
         return
     ecrire_json(CACHE / "avant-rangement.json", avant)
-    sp.requete("PUT", f"playlists/{PID}/items", {"uris": uris[:100]})
-    for i in range(100, len(uris), 100):
-        sp.requete("POST", f"playlists/{PID}/items", {"uris": uris[i:i + 100]})
+    compte = Counter(avant)
+    gardees = set(uris)
+    # DELETE retire toutes les occurrences d'une URI : un titre présent deux fois à l'identique est remis ensuite
+    retraits = [u for u in compte if u not in gardees or compte[u] > 1]
+    for i in range(0, len(retraits), 100):
+        sp.requete("DELETE", f"playlists/{PID}/items", {"items": [{"uri": u} for u in retraits[i:i + 100]]})
+    actuel = [u for u in avant if u not in set(retraits)]
+    remis = [u for u in retraits if u in gardees]
+    for i in range(0, len(remis), 100):
+        sp.requete("POST", f"playlists/{PID}/items", {"uris": remis[i:i + 100]})
+    coups = deplacements(actuel + remis, uris)
+    for debut, devant, n in coups:
+        sp.requete("PUT", f"playlists/{PID}/items", {"range_start": debut, "insert_before": devant, "range_length": n})
+    print(f"  {len(retraits)} URI retirée(s), {len(coups)} déplacement(s)", flush=True)
 
 
 if __name__ == "__main__":

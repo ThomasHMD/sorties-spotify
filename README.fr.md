@@ -19,7 +19,7 @@ Un passage, dans l'ordre :
 3. Écarte ce qui ne convient pas (voir « Ce qui est filtré »).
 4. Retrouve chaque sortie retenue sur Spotify et insère ses titres à la place que donne sa date de sortie, le plus récent en haut.
 5. Retire de la playlist les titres des albums sortis il y a plus de 183 jours.
-6. Range la playlist (passages en écriture seulement) : date de sortie décroissante, ordre des pistes de l'album conservé, un seul exemplaire de chaque titre. Quand un même titre est sur un single et sur un album, l'album l'emporte, puis la sortie la plus ancienne. `python3 sorties.py --ranger --ecrire` ne fait que cette étape.
+6. Range la playlist (passages en écriture seulement) : date de sortie décroissante (à date égale, le dernier ajouté d'abord), ordre des pistes de l'album conservé, un seul exemplaire de chaque titre. Elle ne fait que retirer et déplacer des titres, sans jamais réécrire la playlist : la colonne « Date d'ajout » de Spotify reste juste. Quand un même titre est sur un single et sur un album, l'album l'emporte, puis la sortie la plus ancienne. `python3 sorties.py --ranger --ecrire` ne fait que cette étape.
 
 Ce que j'ajoute ou retire à la main est respecté : chaque album vu (ajouté, écarté ou déjà présent) est noté dans un petit fichier d'état, et un album que j'ai retiré à la main ne revient jamais. Sans l'option `--ecrire`, le script ne fait qu'un essai à blanc : il liste ce qu'il ajouterait et ce qu'il écarterait, sans rien écrire.
 
